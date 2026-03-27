@@ -70,6 +70,14 @@ The tutorial also includes a temporal fsQCA section for complementary configurat
 
 [Go to temporal QCA](ri_clpm_dsem_social_media_depression.html#temporal-qca-extension-fsqca){.feature-link}
 :::
+
+::: {.feature-card}
+### Cross-Sectional Example
+
+A separate worked example covers PHQ-2, GAD-2, paranoia, and conspiracy beliefs using a straightforward path model plus fsQCA.
+
+[Open the cross-sectional SEM](sem_path_qca_mental_health_conspiracy_beliefs.html){.feature-link}
+:::
 :::
 
 ## GitHub Pages Setup

@@ -4,6 +4,7 @@ project:
   render:
     - index.qmd
     - ri_clpm_dsem_social_media_depression.qmd
+    - sem_path_qca_mental_health_conspiracy_beliefs.qmd
 
 website:
   title: "Daily Social Media Use and Depressive Symptoms"
@@ -14,6 +15,8 @@ website:
         text: Home
       - href: ri_clpm_dsem_social_media_depression.qmd
         text: Full Report
+      - href: sem_path_qca_mental_health_conspiracy_beliefs.qmd
+        text: Cross-Sectional SEM
   page-navigation: true
   page-footer:
     left: "Daily Social Media Use and Depressive Symptoms"

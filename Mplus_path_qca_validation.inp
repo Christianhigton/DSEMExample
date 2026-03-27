@@ -1,0 +1,29 @@
+TITLE: Cross-sectional path analysis for mental health and conspiracy beliefs;
+
+DATA:
+  FILE = mental_health_conspiracy_path_sample.dat;
+
+VARIABLE:
+  NAMES = id phq_item1 phq_item2 phq_total gad_item1 gad_item2 gad_total paranoia_score conspiracy_belief;
+  USEVARIABLES = phq_total gad_total paranoia_score conspiracy_belief;
+
+DEFINE:
+  STANDARDIZE phq_total gad_total paranoia_score conspiracy_belief;
+
+ANALYSIS:
+  ESTIMATOR = MLR;
+
+MODEL:
+  paranoia_score ON phq_total (a1) gad_total (a2);
+  conspiracy_belief ON paranoia_score (b) phq_total (c1) gad_total (c2);
+  phq_total WITH gad_total;
+
+MODEL CONSTRAINT:
+  NEW(ind_dep ind_anx total_dep total_anx);
+  ind_dep = a1 * b;
+  ind_anx = a2 * b;
+  total_dep = c1 + (a1 * b);
+  total_anx = c2 + (a2 * b);
+
+OUTPUT:
+  SAMPSTAT STANDARDIZED CINTERVAL MODINDICES(3.84);

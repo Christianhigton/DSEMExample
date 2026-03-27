@@ -1,0 +1,903 @@
+---
+title: "Depression, Anxiety, Paranoia, and Conspiracy Beliefs: Path Analysis + QCA in R"
+author: "Dr Chris Higton"
+date: today
+format:
+  html:
+    toc: true
+    number-sections: false
+    code-fold: true
+execute:
+  echo: true
+  warning: false
+  message: false
+  cache: true
+---
+
+# Overview
+
+This standalone example shows how to run a **cross-sectional path analysis** in R using:
+
+-   **PHQ-2** depression scores
+-   **GAD-2** anxiety scores
+-   a **paranoia** score
+-   a **conspiracy-belief** score
+
+The workflow follows the guidance in `sem_full_pipeline.md`:
+
+-   simulate a clean sample dataset,
+-   scale observed variables for stable and comparable estimation,
+-   visualize the model to check that the syntax matches the intended theory,
+-   fit a robust path model in `lavaan` using `MLR`,
+-   inspect model fit statistics and modification indices,
+-   estimate indirect effects through paranoia,
+-   examine a simple moderation extension,
+-   export ready-to-run Mplus syntax for cross-software checking,
+-   evaluate sample size with a Monte Carlo simulation,
+-   add a complementary **fsQCA** section for configurational insight.
+
+::: callout-note
+## Example research question
+
+Do higher depression and anxiety scores relate to stronger conspiracy beliefs directly, and indirectly through higher paranoia?
+:::
+
+# Study Design and Variables
+
+-   Design: cross-sectional questionnaire example
+-   Sample: 350 synthetic participants
+-   `phq_item1`, `phq_item2`, `phq_total`: PHQ-2 depression items and total score (`0` to `6`)
+-   `gad_item1`, `gad_item2`, `gad_total`: GAD-2 anxiety items and total score (`0` to `6`)
+-   `paranoia_score`: observed paranoia score (`0` to `12`)
+-   `conspiracy_belief`: observed conspiracy-belief score (`1.0` to `7.0`)
+
+::: callout-important
+## Why this is a path model
+
+This example treats the PHQ-2 total, GAD-2 total, paranoia score, and conspiracy-belief score as **observed variables**. It is therefore a straightforward **path analysis**, not a full latent measurement model.
+:::
+
+# Setup
+
+```{r setup-packages}
+# Install once if needed:
+# install.packages(c("dplyr", "ggplot2", "tibble", "MASS", "lavaan", "gt", "QCA"))
+
+check_packages <- function(pkgs, auto_install = FALSE, repos = "https://cloud.r-project.org") {
+  missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing) > 0) {
+    message("Missing package(s): ", paste(missing, collapse = ", "))
+    if (auto_install) {
+      install.packages(missing, repos = repos)
+      missing <- missing[!vapply(missing, requireNamespace, logical(1), quietly = TRUE)]
+    }
+  }
+  missing
+}
+
+required_pkgs <- c("dplyr", "ggplot2", "tibble", "MASS", "lavaan", "gt")
+optional_pkgs <- c("QCA")
+auto_install <- FALSE
+
+missing_required <- check_packages(required_pkgs, auto_install = auto_install)
+if (length(missing_required) > 0) {
+  stop(
+    "Install required package(s) before rendering: ",
+    paste(missing_required, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+invisible(lapply(required_pkgs, library, character.only = TRUE))
+
+missing_optional <- check_packages(optional_pkgs, auto_install = auto_install)
+has_qca <- !("QCA" %in% missing_optional)
+
+if (has_qca) {
+  library(QCA)
+} else {
+  message("Package 'QCA' is not installed. QCA chunks will be skipped.")
+}
+```
+
+# Mermaid Diagrams
+
+## Conceptual path model
+
+```{mermaid}
+flowchart LR
+  D[Depression<br/>PHQ-2 total] --> P[Paranoia]
+  A[Anxiety<br/>GAD-2 total] --> P
+  D --> C[Conspiracy belief]
+  A --> C
+  P --> C
+  D --- A
+```
+
+## QCA complement
+
+```{mermaid}
+flowchart LR
+  D[High depression]
+  A[High anxiety]
+  P[High paranoia]
+  O[High conspiracy belief]
+  E[Equifinality:<br/>more than one configuration<br/>can reach the same outcome]
+
+  D --> O
+  A --> O
+  P --> O
+  D --> P
+  A --> P
+  E --> O
+```
+
+## Analysis workflow
+
+```{mermaid}
+flowchart LR
+  A[Simulate cross-sectional data] --> B[Create PHQ-2 and GAD-2 totals]
+  B --> C[Standardize observed variables and build interaction term]
+  C --> D[Visualize the specified model]
+  D --> E[Fit robust lavaan path model]
+  E --> F[Check fit statistics and modification indices]
+  F --> G[Estimate mediation and moderation extensions]
+  G --> H[Run fsQCA on high conspiracy belief]
+  H --> I[Compare net effects and configurations]
+```
+
+# Simulate Sample Data
+
+```{r simulate-cross-sectional-data}
+simulate_path_data <- function(n = 350, seed = 4026) {
+  set.seed(seed)
+
+  Sigma_distress <- matrix(
+    c(1.00, 0.55,
+      0.55, 1.00),
+    nrow = 2,
+    byrow = TRUE
+  )
+
+  distress_raw <- MASS::mvrnorm(n = n, mu = c(0, 0), Sigma = Sigma_distress)
+  dep_latent <- distress_raw[, 1]
+  anx_latent <- distress_raw[, 2]
+
+  paranoia_latent <- 0.65 * dep_latent + 0.55 * anx_latent + rnorm(n, 0, 0.90)
+  conspiracy_latent <- 0.18 * dep_latent + 0.10 * anx_latent + 0.55 * paranoia_latent + rnorm(n, 0, 0.85)
+
+  to_4point_item <- function(x) {
+    as.integer(as.character(cut(
+      1.20 + x,
+      breaks = c(-Inf, 0.5, 1.2, 2.0, Inf),
+      labels = 0:3,
+      right = FALSE
+    )))
+  }
+
+  phq_item1 <- to_4point_item(0.85 * dep_latent + rnorm(n, 0, 0.70))
+  phq_item2 <- to_4point_item(0.75 * dep_latent + rnorm(n, 0, 0.70))
+  gad_item1 <- to_4point_item(0.85 * anx_latent + rnorm(n, 0, 0.70))
+  gad_item2 <- to_4point_item(0.75 * anx_latent + rnorm(n, 0, 0.70))
+
+  paranoia_score <- round(
+    pmin(12, pmax(0, 4.5 + 1.8 * as.numeric(scale(paranoia_latent)) + rnorm(n, 0, 1.1))),
+    0
+  )
+
+  conspiracy_belief <- round(
+    pmin(7, pmax(1, 3.7 + 1.0 * as.numeric(scale(conspiracy_latent)) + rnorm(n, 0, 0.55))),
+    2
+  )
+
+  tibble(
+    id = seq_len(n),
+    phq_item1 = phq_item1,
+    phq_item2 = phq_item2,
+    phq_total = phq_item1 + phq_item2,
+    gad_item1 = gad_item1,
+    gad_item2 = gad_item2,
+    gad_total = gad_item1 + gad_item2,
+    paranoia_score = as.numeric(paranoia_score),
+    conspiracy_belief = as.numeric(conspiracy_belief)
+  )
+}
+
+sim_data <- simulate_path_data()
+write.csv(sim_data, "mental_health_conspiracy_path_sample.csv", row.names = FALSE)
+
+sim_data |>
+  dplyr::slice_head(n = 10)
+```
+
+# Descriptive Checks
+
+```{r descriptive-summary}
+describe_vars <- c("phq_total", "gad_total", "paranoia_score", "conspiracy_belief")
+
+descriptive_table <- tibble(
+  variable = describe_vars,
+  mean = vapply(sim_data[describe_vars], mean, numeric(1)),
+  sd = vapply(sim_data[describe_vars], sd, numeric(1)),
+  min = vapply(sim_data[describe_vars], min, numeric(1)),
+  max = vapply(sim_data[describe_vars], max, numeric(1))
+) |>
+  mutate(across(where(is.numeric), ~ round(.x, 2)))
+
+gt::gt(descriptive_table)
+```
+
+```{r correlation-matrix}
+cor_mat <- round(cor(sim_data[, describe_vars]), 2)
+cor_mat
+```
+
+```{r quick-plot, fig.width=7.5, fig.height=5}
+ggplot(
+  sim_data,
+  aes(x = paranoia_score, y = conspiracy_belief, color = phq_total)
+) +
+  geom_point(alpha = 0.70, size = 2.3) +
+  geom_smooth(method = "lm", se = FALSE, color = "black", linewidth = 0.9) +
+  scale_color_gradient(low = "#8fbcd4", high = "#9f1d35") +
+  labs(
+    title = "Paranoia and conspiracy belief in the synthetic sample",
+    x = "Paranoia score",
+    y = "Conspiracy-belief score",
+    color = "PHQ-2 total"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+# Standardize Variables
+
+Following `sem_full_pipeline.md`, the observed variables are standardized before estimation so the path coefficients are directly comparable on the same scale.
+
+```{r standardize-observed-variables}
+sem_data <- sim_data |>
+  mutate(
+    across(
+      c(phq_total, gad_total, paranoia_score, conspiracy_belief),
+      \(x) as.numeric(scale(x)),
+      .names = "{.col}_z"
+    )
+  ) |>
+  mutate(
+    phq_x_gad = phq_total_z * gad_total_z
+  )
+
+sem_data |>
+  dplyr::select(id, ends_with("_z"), phq_x_gad) |>
+  dplyr::slice_head(n = 8)
+```
+
+# Specify the Path Model
+
+The model estimates:
+
+-   direct paths from depression and anxiety to paranoia,
+-   direct paths from depression, anxiety, and paranoia to conspiracy belief,
+-   indirect effects from depression and anxiety to conspiracy belief through paranoia.
+
+```{r specify-path-model}
+path_model <- '
+  paranoia_score_z ~ a1*phq_total_z + a2*gad_total_z
+  conspiracy_belief_z ~ b*paranoia_score_z + c1*phq_total_z + c2*gad_total_z
+
+  phq_total_z ~~ gad_total_z
+
+  ind_dep := a1 * b
+  ind_anx := a2 * b
+  total_dep := c1 + (a1 * b)
+  total_anx := c2 + (a2 * b)
+'
+
+cat(path_model)
+```
+
+## Visual specification check
+
+Before trusting the output, it is worth checking that the estimated model matches the theory you actually meant to test.
+
+```{mermaid}
+flowchart LR
+  D[phq_total_z] -- a1 --> P[paranoia_score_z]
+  A[gad_total_z] -- a2 --> P
+  D -- c1 --> C[conspiracy_belief_z]
+  A -- c2 --> C
+  P -- b --> C
+  D ---|covary| A
+```
+
+Use the visual map to check four things:
+
+-   the **mediator** points in the right direction (`paranoia_score_z -> conspiracy_belief_z`),
+-   the **direct effects** you intend to test are present,
+-   the **exogenous predictors** are allowed to covary,
+-   no path is accidentally omitted or reversed in the syntax.
+
+# Estimate the Path Model
+
+The main model uses robust maximum likelihood (`MLR`), which is the default recommendation in `sem_full_pipeline.md`.
+
+```{r estimate-path-model}
+fit_path <- lavaan::sem(
+  model = path_model,
+  data = sem_data,
+  estimator = "MLR"
+)
+
+summary(fit_path, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+## Fit statistics and what they mean
+
+The main partial-mediation path model is **just-identified** (`df = 0`). That means it reproduces the observed covariance matrix exactly, so global fit indices are not very informative for that model.
+
+To make fit statistics and modification indices useful, the document also estimates a more constrained **full-mediation diagnostic model** that removes the direct paths from depression and anxiety to conspiracy belief.
+
+```{r estimate-full-mediation-diagnostic-model}
+mediation_only_model <- '
+  paranoia_score_z ~ a1*phq_total_z + a2*gad_total_z
+  conspiracy_belief_z ~ b*paranoia_score_z
+
+  phq_total_z ~~ gad_total_z
+
+  ind_dep := a1 * b
+  ind_anx := a2 * b
+'
+
+fit_mediation_only <- lavaan::sem(
+  model = mediation_only_model,
+  data = sem_data,
+  estimator = "MLR"
+)
+
+summary(fit_mediation_only, standardized = TRUE, fit.measures = TRUE, rsquare = TRUE)
+```
+
+```{r fit-indices-table}
+fit_table <- tibble(
+  model = c(
+    "Partial mediation main model",
+    "Full mediation diagnostic model"
+  ),
+  chisq = c(
+    lavaan::fitMeasures(fit_path, "chisq"),
+    lavaan::fitMeasures(fit_mediation_only, "chisq")
+  ),
+  df = c(
+    lavaan::fitMeasures(fit_path, "df"),
+    lavaan::fitMeasures(fit_mediation_only, "df")
+  ),
+  pvalue = c(
+    lavaan::fitMeasures(fit_path, "pvalue"),
+    lavaan::fitMeasures(fit_mediation_only, "pvalue")
+  ),
+  cfi = c(
+    lavaan::fitMeasures(fit_path, "cfi"),
+    lavaan::fitMeasures(fit_mediation_only, "cfi")
+  ),
+  tli = c(
+    lavaan::fitMeasures(fit_path, "tli"),
+    lavaan::fitMeasures(fit_mediation_only, "tli")
+  ),
+  rmsea = c(
+    lavaan::fitMeasures(fit_path, "rmsea"),
+    lavaan::fitMeasures(fit_mediation_only, "rmsea")
+  ),
+  srmr = c(
+    lavaan::fitMeasures(fit_path, "srmr"),
+    lavaan::fitMeasures(fit_mediation_only, "srmr")
+  )
+) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+gt::gt(fit_table)
+```
+
+::: callout-note
+## Quick cutoff guide: CFI and TLI
+
+These are **comparative fit indices**. They compare your model against a much worse baseline model.
+
+-   values around **.95 or higher** are often treated as strong fit
+-   values around **.90 to .95** are often described as adequate or acceptable
+-   values clearly **below .90** usually suggest noticeable misfit
+:::
+
+::: callout-note
+## Quick cutoff guide: RMSEA and SRMR
+
+These are **misfit indices**, so lower values are better.
+
+-   **RMSEA < .06** is often treated as strong fit
+-   **RMSEA .06 to .08** is often treated as reasonable fit
+-   **RMSEA > .10** is often treated as poor fit
+-   **SRMR < .08** is commonly used as a practical cutoff for acceptable fit
+:::
+
+::: callout-note
+## Quick cutoff guide: chi-square
+
+For the chi-square test, a **non-significant** result is often taken as desirable because it means the model is not statistically distinguishable from the observed covariance matrix.
+
+In practice, chi-square is very sensitive to **sample size**, so larger samples often produce significant chi-square values even when the model is otherwise usable. It should not be used on its own.
+:::
+
+```{r fit-statistics-guide}
+fit_guide <- tibble(
+  statistic = c("CFI", "TLI", "RMSEA", "SRMR"),
+  what_it_checks = c(
+    "Comparative fit against a null model",
+    "Comparative fit with a complexity penalty",
+    "Approximate misfit per degree of freedom",
+    "Average standardized residual discrepancy"
+  ),
+  rough_guide = c(
+    "Closer to .95 is stronger",
+    "Closer to .95 is stronger",
+    "Below .06 to .08 is often treated as better",
+    "Below .08 is often treated as better"
+  )
+)
+
+gt::gt(fit_guide)
+```
+
+```{r rsquared-table}
+r2_table <- tibble(
+  outcome = names(lavaan::inspect(fit_path, "r2")),
+  r_squared = as.numeric(lavaan::inspect(fit_path, "r2"))
+) |>
+  mutate(r_squared = round(r_squared, 3))
+
+gt::gt(r2_table)
+```
+
+::: callout-warning
+## Important caution about fit cutoffs
+
+These cutoffs are **rules of thumb**, not universal laws.
+
+-   fit indices behave differently in small versus large samples
+-   low-degree-of-freedom models can behave oddly on RMSEA
+-   a just-identified model cannot really be evaluated with global fit indices
+-   theoretical plausibility and model specification still matter more than chasing a single threshold
+:::
+
+::: callout-note
+## How to read fit in this example
+
+Use the **full-mediation diagnostic model** to discuss global fit and misfit. Treat the fit values for the **partial-mediation main model** as structural placeholders only, because a just-identified model has no degrees of freedom left to test.
+:::
+
+## Path coefficients
+
+```{r path-coefficients-table}
+path_table <- lavaan::parameterEstimates(
+  fit_path,
+  standardized = TRUE
+) |>
+  dplyr::filter(op %in% c("~", ":=")) |>
+  dplyr::select(lhs, op, rhs, est, se, z, pvalue, std.all) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+gt::gt(path_table)
+```
+
+## Modification indices
+
+Modification indices are diagnostic suggestions, not automatic instructions. They tell you where the current constrained model would improve most if you freed a fixed parameter.
+
+```{r modification-indices-table}
+mi_table <- lavaan::modindices(fit_mediation_only, sort. = TRUE) |>
+  dplyr::filter(mi >= 3.84) |>
+  dplyr::select(lhs, op, rhs, mi, epc, sepc.all) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+if (nrow(mi_table) == 0) {
+  cat("No modification indices exceeded 3.84 in the constrained mediation model.")
+} else {
+  gt::gt(mi_table)
+}
+```
+
+::: callout-warning
+## Do not chase fit mechanically
+
+Only free a path if the modification index is **theoretically defensible**. In this example, large indices for direct paths from depression or anxiety to conspiracy belief would support moving from a full-mediation model to the current partial-mediation model.
+:::
+
+## Mediation: full versus partial mediation
+
+The main model already estimates mediation through paranoia. The comparison below asks whether freeing the direct paths to conspiracy belief improves model fit over the more constrained full-mediation version.
+
+```{r compare-mediation-models}
+lavaan::lavTestLRT(fit_mediation_only, fit_path)
+```
+
+## Bootstrap confidence intervals for indirect effects
+
+The robust `MLR` model above is the main analysis. This second fit uses bootstrap standard errors only to give percentile confidence intervals for the indirect effects.
+
+```{r bootstrap-indirect-effects}
+fit_path_boot <- lavaan::sem(
+  model = path_model,
+  data = sem_data,
+  se = "bootstrap",
+  bootstrap = 1000
+)
+
+indirect_boot <- lavaan::parameterEstimates(
+  fit_path_boot,
+  ci = TRUE,
+  boot.ci.type = "perc",
+  standardized = TRUE
+) |>
+  dplyr::filter(op == ":=") |>
+  dplyr::select(lhs, est, se, ci.lower, ci.upper, std.all) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+gt::gt(indirect_boot)
+```
+
+# Moderation Extension
+
+`sem_full_pipeline.md` recommends scaling variables before moderation and creating the interaction term explicitly. Below, the interaction tests whether the association between depression and conspiracy belief changes as anxiety increases.
+
+```{r specify-moderation-model}
+moderation_model <- '
+  paranoia_score_z ~ a1*phq_total_z + a2*gad_total_z
+  conspiracy_belief_z ~ b*paranoia_score_z + c1*phq_total_z + c2*gad_total_z + c3*phq_x_gad
+
+  phq_total_z ~~ gad_total_z
+
+  ind_dep := a1 * b
+  ind_anx := a2 * b
+'
+
+cat(moderation_model)
+```
+
+```{r fit-moderation-model}
+fit_moderation <- lavaan::sem(
+  model = moderation_model,
+  data = sem_data,
+  estimator = "MLR"
+)
+
+moderation_table <- lavaan::parameterEstimates(
+  fit_moderation,
+  standardized = TRUE
+) |>
+  dplyr::filter(lhs == "conspiracy_belief_z", op == "~") |>
+  dplyr::select(lhs, rhs, est, se, z, pvalue, std.all) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+gt::gt(moderation_table)
+```
+
+::: callout-note
+## Mediation versus moderation
+
+-   **Mediation** asks whether one variable helps transmit an effect (`depression -> paranoia -> conspiracy belief`).
+-   **Moderation** asks whether an effect changes depending on another variable (`depression x anxiety -> conspiracy belief`).
+
+They answer different questions and should not be treated as interchangeable.
+:::
+
+# Mplus Validation Code
+
+This section writes a local data file and a matching Mplus input file so you can validate the main partial-mediation path model outside `lavaan`.
+
+```{r write-mplus-validation-files}
+write.table(
+  sim_data,
+  file = "mental_health_conspiracy_path_sample.dat",
+  row.names = FALSE,
+  col.names = FALSE,
+  sep = "\t",
+  quote = FALSE
+)
+
+mplus_path_syntax <- paste(
+  "TITLE: Cross-sectional path analysis for mental health and conspiracy beliefs;",
+  "",
+  "DATA:",
+  "  FILE = mental_health_conspiracy_path_sample.dat;",
+  "",
+  "VARIABLE:",
+  "  NAMES = id phq_item1 phq_item2 phq_total gad_item1 gad_item2 gad_total paranoia_score conspiracy_belief;",
+  "  USEVARIABLES = phq_total gad_total paranoia_score conspiracy_belief;",
+  "",
+  "DEFINE:",
+  "  STANDARDIZE phq_total gad_total paranoia_score conspiracy_belief;",
+  "",
+  "ANALYSIS:",
+  "  ESTIMATOR = MLR;",
+  "",
+  "MODEL:",
+  "  paranoia_score ON phq_total (a1) gad_total (a2);",
+  "  conspiracy_belief ON paranoia_score (b) phq_total (c1) gad_total (c2);",
+  "  phq_total WITH gad_total;",
+  "",
+  "MODEL CONSTRAINT:",
+  "  NEW(ind_dep ind_anx total_dep total_anx);",
+  "  ind_dep = a1 * b;",
+  "  ind_anx = a2 * b;",
+  "  total_dep = c1 + (a1 * b);",
+  "  total_anx = c2 + (a2 * b);",
+  "",
+  "OUTPUT:",
+  "  SAMPSTAT STANDARDIZED CINTERVAL MODINDICES(3.84);",
+  sep = "\n"
+)
+
+writeLines(mplus_path_syntax, "Mplus_path_qca_validation.inp")
+cat(mplus_path_syntax)
+```
+
+::: callout-note
+## How to use this in Mplus
+
+1. Open `Mplus_path_qca_validation.inp` in Mplus.
+2. Run it from the same folder as `mental_health_conspiracy_path_sample.dat`.
+3. Save the output file if you want to compare parameter estimates across `lavaan` and Mplus.
+
+The `MODINDICES(3.84)` line mirrors the model-checking workflow already added in the R version.
+:::
+
+# Optional Sample Size Justification via Monte Carlo Simulation
+
+As in the RI-CLPM tutorial, a Monte Carlo simulation is a stronger justification than a generic sample-size rule of thumb. The idea is to simulate many datasets under plausible parameters, refit the planned model, and estimate how often the focal paths are statistically significant.
+
+::: callout-note
+## Planning note
+
+The code below uses the same cross-sectional data-generating mechanism as this tutorial and refits the planned path model repeatedly. For a dissertation, preregistration, or grant application, increase the replications substantially beyond the light tutorial settings used here.
+:::
+
+```{r run-monte-carlo-power}
+extract_pvalue <- function(pe, lhs, op, rhs = NULL) {
+  idx <- pe$lhs == lhs & pe$op == op
+  if (!is.null(rhs)) {
+    idx <- idx & pe$rhs == rhs
+  }
+  if (!any(idx)) {
+    return(NA_real_)
+  }
+  pe$pvalue[which(idx)[1]]
+}
+
+run_path_monte_carlo <- function(sample_sizes = c(100, 150, 200, 250, 300, 350),
+                                 n_rep = 30,
+                                 alpha = 0.05,
+                                 seed = 24031) {
+  design_grid <- expand.grid(
+    sample_size = sample_sizes,
+    rep = seq_len(n_rep)
+  )
+
+  out <- vector("list", nrow(design_grid))
+
+  for (i in seq_len(nrow(design_grid))) {
+    n_i <- design_grid$sample_size[i]
+
+    dat_i <- simulate_path_data(n = n_i, seed = seed + i) |>
+      mutate(
+        across(
+          c(phq_total, gad_total, paranoia_score, conspiracy_belief),
+          \(x) as.numeric(scale(x)),
+          .names = "{.col}_z"
+        )
+      )
+
+    fit_i <- tryCatch(
+      suppressWarnings(
+        lavaan::sem(
+          model = path_model,
+          data = dat_i,
+          estimator = "MLR"
+        )
+      ),
+      error = function(e) NULL
+    )
+
+    converged <- !is.null(fit_i) && lavaan::lavInspect(fit_i, "converged")
+
+    if (converged) {
+      pe_i <- lavaan::parameterEstimates(fit_i, standardized = TRUE)
+      p_par_to_con <- extract_pvalue(pe_i, "conspiracy_belief_z", "~", "paranoia_score_z")
+      p_ind_dep <- extract_pvalue(pe_i, "ind_dep", ":=")
+      p_ind_anx <- extract_pvalue(pe_i, "ind_anx", ":=")
+    } else {
+      p_par_to_con <- NA_real_
+      p_ind_dep <- NA_real_
+      p_ind_anx <- NA_real_
+    }
+
+    out[[i]] <- tibble(
+      sample_size = n_i,
+      rep = design_grid$rep[i],
+      p_par_to_con = p_par_to_con,
+      p_ind_dep = p_ind_dep,
+      p_ind_anx = p_ind_anx,
+      sig_par_to_con = !is.na(p_par_to_con) & p_par_to_con < alpha,
+      sig_ind_dep = !is.na(p_ind_dep) & p_ind_dep < alpha,
+      sig_ind_anx = !is.na(p_ind_anx) & p_ind_anx < alpha,
+      converged = converged
+    )
+  }
+
+  bind_rows(out)
+}
+
+mc_sample_sizes <- c(80, 100, 150, 200, 250, 300, 350)
+mc_n_rep <- 30
+mc_alpha <- 0.05
+
+mc_results <- run_path_monte_carlo(
+  sample_sizes = mc_sample_sizes,
+  n_rep = mc_n_rep,
+  alpha = mc_alpha
+)
+
+mc_summary <- mc_results |>
+  group_by(sample_size) |>
+  summarise(
+    power_par_to_con = mean(sig_par_to_con, na.rm = TRUE),
+    power_ind_dep = mean(sig_ind_dep, na.rm = TRUE),
+    power_ind_anx = mean(sig_ind_anx, na.rm = TRUE),
+    convergence_rate = mean(converged),
+    .groups = "drop"
+  ) |>
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+mc_summary
+```
+
+```{r monte-carlo-power-curve, fig.width=8, fig.height=5.5}
+power_plot_data <- bind_rows(
+  mc_summary |>
+    transmute(sample_size, effect = "Paranoia -> conspiracy belief", power = power_par_to_con),
+  mc_summary |>
+    transmute(sample_size, effect = "Depression indirect effect", power = power_ind_dep),
+  mc_summary |>
+    transmute(sample_size, effect = "Anxiety indirect effect", power = power_ind_anx)
+)
+
+ggplot(power_plot_data, aes(x = sample_size, y = power, color = effect)) +
+  geom_hline(yintercept = 0.80, linetype = "dashed", color = "grey40") +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.4) +
+  scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+  scale_color_manual(
+    values = c(
+      "Paranoia -> conspiracy belief" = "#19323c",
+      "Depression indirect effect" = "#9f1d35",
+      "Anxiety indirect effect" = "#2d6a4f"
+    )
+  ) +
+  labs(
+    title = "Monte Carlo power curve for candidate sample sizes",
+    subtitle = "Cross-sectional path model under the tutorial simulation settings",
+    x = "Sample size",
+    y = "Estimated power",
+    color = "Effect"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+```{r monte-carlo-target-table}
+first_n_at_target <- function(sample_size, power, target = 0.80) {
+  idx <- which(power >= target)[1]
+  if (is.na(idx)) {
+    return(NA_integer_)
+  }
+  sample_size[idx]
+}
+
+power_target_table <- tibble(
+  effect = c(
+    "Paranoia -> conspiracy belief",
+    "Depression indirect effect",
+    "Anxiety indirect effect"
+  ),
+  first_n_for_80_power = c(
+    first_n_at_target(mc_summary$sample_size, mc_summary$power_par_to_con),
+    first_n_at_target(mc_summary$sample_size, mc_summary$power_ind_dep),
+    first_n_at_target(mc_summary$sample_size, mc_summary$power_ind_anx)
+  )
+)
+
+gt::gt(power_target_table)
+```
+
+::: callout-important
+## Sample-size interpretation
+
+Use the largest sample size required by your focal effect. Indirect effects usually need more cases than direct paths, so planning only around the strongest direct path is often too optimistic.
+:::
+
+# Interpretation Template
+
+::: callout-note
+## Example write-up
+
+"A cross-sectional path model was estimated in `lavaan` using robust maximum likelihood (`MLR`). Higher depression and anxiety scores were specified as predictors of paranoia, and conspiracy belief was regressed on depression, anxiety, and paranoia. Indirect effects were included to test whether paranoia partly transmitted the associations from depression and anxiety to conspiracy belief. Standardized coefficients, model fit indices, and bootstrap confidence intervals for indirect effects were examined. The accompanying fsQCA assessed whether high conspiracy belief was also linked to specific configurations of high depression, high anxiety, and high paranoia."
+:::
+
+# fsQCA Complement
+
+Path analysis estimates **average net effects**. fsQCA asks a different question: which **combinations** of high depression, high anxiety, and high paranoia are sufficient for high conspiracy belief?
+
+## Calibrate fuzzy sets
+
+```{r calibrate-fuzzy-sets}
+if (!has_qca) {
+  cat("QCA package not installed; skipping QCA calibration.")
+} else {
+  qca_data <- sim_data |>
+    mutate(
+      dep_high_fz = calibrate(phq_total, type = "fuzzy", thresholds = c(1, 3, 5)),
+      anx_high_fz = calibrate(gad_total, type = "fuzzy", thresholds = c(1, 3, 5)),
+      par_high_fz = calibrate(paranoia_score, type = "fuzzy", thresholds = c(2, 5, 8)),
+      con_high_fz = calibrate(conspiracy_belief, type = "fuzzy", thresholds = c(2.5, 4.0, 5.5))
+    )
+
+  qca_data |>
+    dplyr::select(
+      phq_total, dep_high_fz,
+      gad_total, anx_high_fz,
+      paranoia_score, par_high_fz,
+      conspiracy_belief, con_high_fz
+    ) |>
+    dplyr::slice_head(n = 10)
+}
+```
+
+::: callout-warning
+## Calibration matters
+
+As in the larger RI-CLPM tutorial, the calibration anchors are the critical judgment step in QCA. They should be justified by theory, scale meaning, and the observed distribution.
+:::
+
+## Truth table
+
+```{r build-truth-table}
+if (!has_qca) {
+  cat("QCA package not installed; skipping truth table.")
+} else {
+  tt <- truthTable(
+    qca_data,
+    outcome = "con_high_fz",
+    conditions = c("dep_high_fz", "anx_high_fz", "par_high_fz"),
+    incl.cut = 0.80,
+    n.cut = 5,
+    show.cases = FALSE
+  )
+
+  tt
+}
+```
+
+## Minimized solution
+
+```{r minimize-truth-table}
+if (!has_qca) {
+  cat("QCA package not installed; skipping minimization.")
+} else {
+  sol <- minimize(tt, include = "?", details = TRUE)
+  sol
+}
+```
+
+# Closing Note
+
+This example gives you two complementary views of the same substantive question:
+
+-   the **path model** summarizes average linear associations and indirect effects,
+-   the **fsQCA** checks whether high conspiracy belief is tied to one dominant pathway or to multiple configurations.
+
+If you want to extend this into a latent SEM next, the natural progression would be to move from PHQ-2 and GAD-2 totals to item-level measurement models.
