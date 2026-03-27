@@ -1,0 +1,84 @@
+---
+title: "Daily Social Media Use and Depressive Symptoms"
+subtitle: "RI-CLPM + Temporal QCA in R"
+page-layout: full
+toc: false
+---
+
+::: {.hero-shell}
+::: {.hero-grid}
+::: {.hero-copy}
+`Quarto website`
+
+# Daily Social Media Use and Depressive Symptoms
+
+A GitHub Pages front end for the 30-day diary tutorial on simulation, `lavaan` RI-CLPM estimation, Mplus cross-software validation, and a temporal QCA extension.
+
+::: {.badge-row}
+`30-day diary` `RI-CLPM` `Mplus validation` `Temporal QCA`
+:::
+
+::: {.cta-row}
+[Open the full report](ri_clpm_dsem_social_media_depression.html){.cta-primary}
+[Jump to highlights](#site-highlights){.cta-secondary}
+:::
+:::
+
+::: {.hero-panel}
+## What the report includes
+
+-   Synthetic data generation for a 30-wave diary design
+-   Mermaid diagrams for the data pipeline and model structure
+-   Equality-constrained RI-CLPM syntax in `lavaan`
+-   Comparison against local `Mplusout.txt`
+-   APA-ready summaries and a temporal QCA extension
+:::
+:::
+:::
+
+## Site Highlights {#site-highlights}
+
+::: {.feature-grid}
+::: {.feature-card}
+### Start Here
+
+Use the full report as the main tutorial page for the analysis workflow.
+
+[Open the report](ri_clpm_dsem_social_media_depression.html){.feature-link}
+:::
+
+::: {.feature-card}
+### Visual Workflow
+
+The report includes Mermaid diagrams for the pipeline, benchmark models, and the 30-wave cross-lag structure.
+
+[Go to model maps](ri_clpm_dsem_social_media_depression.html#mermaid-model-maps){.feature-link}
+:::
+
+::: {.feature-card}
+### Validation
+
+The `lavaan` implementation is checked directly against the local Mplus benchmark output.
+
+[Go to validation](ri_clpm_dsem_social_media_depression.html#cross-software-validation-against-mplusouttxt){.feature-link}
+:::
+
+::: {.feature-card}
+### Configurational Extension
+
+The tutorial also includes a temporal fsQCA section for complementary configurational analysis.
+
+[Go to temporal QCA](ri_clpm_dsem_social_media_depression.html#temporal-qca-extension-fsqca){.feature-link}
+:::
+:::
+
+## GitHub Pages Setup
+
+This Quarto project is configured to render into `docs/`, which is the simplest layout for GitHub Pages branch-based publishing.
+
+1. Push this repository to GitHub.
+2. In the repository settings, open `Pages`.
+3. Set the source to `Deploy from a branch`.
+4. Choose the branch you publish from and the `/docs` folder.
+
+Once that is set, the landing page for the site will be `index.html`, and the full report will be available as a linked page inside the same site.

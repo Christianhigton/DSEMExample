@@ -1,0 +1,28 @@
+project:
+  type: website
+  output-dir: docs
+  render:
+    - index.qmd
+    - ri_clpm_dsem_social_media_depression.qmd
+
+website:
+  title: "Daily Social Media Use and Depressive Symptoms"
+  navbar:
+    pinned: true
+    left:
+      - href: index.qmd
+        text: Home
+      - href: ri_clpm_dsem_social_media_depression.qmd
+        text: Full Report
+  page-navigation: true
+  page-footer:
+    left: "Daily Social Media Use and Depressive Symptoms"
+    right: "RI-CLPM + Temporal QCA in R"
+
+format:
+  html:
+    theme: litera
+    css: styles.css
+    toc: true
+    smooth-scroll: true
+    link-external-newwindow: true

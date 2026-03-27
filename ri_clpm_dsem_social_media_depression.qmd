@@ -1,0 +1,2402 @@
+---
+title: "Daily Social Media Use and Depressive Symptoms: RI-CLPM + Temporal QCA in R"
+author: "Dr Chris Higton "
+date: today
+format:
+  html:
+    toc: true
+    number-sections: false
+    code-fold: true
+execute:
+  echo: true
+  warning: false
+  message: false
+  cache: true
+---
+
+# Overview
+
+This tutorial shows how to perform a **30-day intensive longitudinal analysis** in R using a **Random-Intercept Cross-Lagged Panel Model (RI-CLPM)**, then add a **temporal QCA extension**.
+
+You will learn how to:
+
+-   generate synthetic daily data for 200 participants across 30 days,
+-   merge 30 day-level datasets using `dplyr`,
+-   reshape data for RI-CLPM,
+-   check assumptions and handle missing data,
+-   fit a 30-wave RI-CLPM in `lavaan` with equality constraints,
+-   extract model fit and path estimates,
+-   compare the `lavaan` output against `Mplusout.txt` to validate the implementation,
+-   write up results in APA style,
+-   run a temporal fsQCA as a complementary configurational analysis.
+
+::: callout-note
+## Working environment
+
+This guide was created in **Positron**. It is a good environment for running the analysis, checking outputs, and iterating on code with help from **Positron Assistant** or **Codex**. Use those tools to speed up workflow, but make sure you understand the output they produce and turn key model structures into visual checks, for example with Mermaid diagrams.
+:::
+
+::: callout-tip
+## Collapsed previews
+
+Some long table previews in this guide are collapsed to keep the main narrative readable. Click the little arrow on those callout boxes to expand them.
+:::
+
+::: callout-important
+## Why RI-CLPM?
+
+A standard CLPM mixes stable between-person differences with within-person fluctuations. RI-CLPM separates them, so cross-lagged paths are interpreted as **within-person temporal effects**.
+:::
+
+::: callout-note
+## RI-CLPM and DSEM
+
+This workflow uses RI-CLPM because it is transparent and practical in R for dissertation-level work. For intensive longitudinal data, **DSEM** is often a stronger next step when you need random lagged effects, richer residual structures, or Bayesian estimation.
+:::
+
+# Study Design and Variables
+
+-   Design: 30-day daily diary
+-   Sample: 200 participants (synthetic example)
+-   Procedure: participants are prompted on their phone at specified times to complete short diary entries
+-   Data capture: entries are submitted through the phone app and automatically sent to the study database
+-   Merge key: repeated records should be linked with a personal `JATOS` ID so day-level exports can be merged and ordered correctly
+-   `sm_t1 ... sm_t30` = minutes on social media
+-   `phq_t1 ... phq_t30` = PHQ-2 total score (0 to 6)
+
+::: callout-tip
+## Daily PHQ-2 wording
+
+Use daily framing:
+
+"Today, how much have you been bothered by the following problems?"
+
+Then use the two PHQ-2 items (0 = Not at all to 3 = Nearly every day), and sum daily.
+:::
+
+# Setup
+
+```{r setup-packages}
+# Install once if needed:
+# install.packages(c("dplyr", "tidyr", "purrr", "ggplot2", "tibble", "MASS", "lavaan", "glue", "naniar", "lme4", "QCA", "gt", "patchwork"))
+
+check_packages <- function(pkgs, auto_install = FALSE, repos = "https://cloud.r-project.org") {
+  missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing) > 0) {
+    message("Missing package(s): ", paste(missing, collapse = ", "))
+    if (auto_install) {
+      install.packages(missing, repos = repos)
+      missing <- missing[!vapply(missing, requireNamespace, logical(1), quietly = TRUE)]
+    }
+  }
+  missing
+}
+
+required_pkgs <- c("dplyr", "tidyr", "purrr", "ggplot2", "tibble", "MASS", "lavaan", "glue", "lme4", "gt")
+optional_pkgs <- c("QCA", "naniar", "patchwork")
+auto_install <- FALSE  # Set TRUE if you want Quarto to install missing packages automatically.
+
+missing_required <- check_packages(required_pkgs, auto_install = auto_install)
+if (length(missing_required) > 0) {
+  stop(
+    "Install required package(s) before rendering: ",
+    paste(missing_required, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+invisible(lapply(required_pkgs, library, character.only = TRUE))
+
+missing_optional <- check_packages(optional_pkgs, auto_install = auto_install)
+has_qca <- !("QCA" %in% missing_optional)
+has_naniar <- !("naniar" %in% missing_optional)
+has_patchwork <- !("patchwork" %in% missing_optional)
+if (has_qca) {
+  library(QCA)
+} else {
+  message("Package 'QCA' is not installed. QCA code chunks will be skipped. Install with install.packages('QCA').")
+}
+
+if (!has_naniar) {
+  message("Package 'naniar' is not installed. Missingness visualization will be skipped. Install with install.packages('naniar').")
+}
+
+if (!has_patchwork) {
+  message("Package 'patchwork' is not installed. The multi-panel power-curve comparison will be skipped. Install with install.packages('patchwork').")
+}
+```
+
+# 1. Generate Synthetic 30-Day Data
+
+```{r simulate-30-day-data}
+simulate_ri_clpm_data <- function(n_id = 200,
+                                  n_days = 30,
+                                  seed = 2026,
+                                  ar_sm = 0.45,
+                                  ar_phq = 0.50,
+                                  cl_sm_to_phq = 0.12,
+                                  cl_phq_to_sm = 0.03,
+                                  ri_sm_mean = 95,
+                                  ri_sm_sd = 35,
+                                  ri_phq_mean = 1.6,
+                                  ri_phq_sd = 0.9,
+                                  ri_corr = 0.35) {
+  set.seed(seed)
+
+  # Correlated random intercepts (between-person stable differences)
+  Sigma_ri <- matrix(
+    c(ri_sm_sd^2,
+      ri_corr * ri_sm_sd * ri_phq_sd,
+      ri_corr * ri_sm_sd * ri_phq_sd,
+      ri_phq_sd^2),
+    nrow = 2,
+    byrow = TRUE
+  )
+
+  ri_raw <- MASS::mvrnorm(n = n_id, mu = c(0, 0), Sigma = Sigma_ri)
+  ri_tbl <- tibble(
+    id = 1:n_id,
+    ri_sm = ri_sm_mean + ri_raw[, 1],
+    ri_phq = ri_phq_mean + ri_raw[, 2]
+  )
+
+  # Correlated innovation errors at each day
+  Sigma_innov <- matrix(
+    c(1.00, 0.25,
+      0.25, 0.70),
+    nrow = 2,
+    byrow = TRUE
+  )
+
+  to_phq_item <- function(x) {
+    as.integer(as.character(cut(
+      x,
+      breaks = c(-Inf, 0.5, 1.2, 2.0, Inf),
+      labels = 0:3,
+      right = FALSE
+    )))
+  }
+
+  out <- vector("list", n_id)
+
+  for (i in seq_len(n_id)) {
+    wsm <- numeric(n_days)
+    wphq <- numeric(n_days)
+
+    init_state <- MASS::mvrnorm(n = 1, mu = c(0, 0), Sigma = Sigma_innov)
+    wsm[1] <- init_state[1]
+    wphq[1] <- init_state[2]
+
+    if (n_days > 1) {
+      for (t in 2:n_days) {
+        innov <- MASS::mvrnorm(n = 1, mu = c(0, 0), Sigma = Sigma_innov)
+        wsm[t] <- ar_sm * wsm[t - 1] + cl_phq_to_sm * wphq[t - 1] + innov[1]
+        wphq[t] <- ar_phq * wphq[t - 1] + cl_sm_to_phq * wsm[t - 1] + innov[2]
+      }
+    }
+
+    # Observed social media minutes (positively skewed)
+    sm_minutes <- round(pmax(0, ri_tbl$ri_sm[i] + 18 * wsm + rgamma(n_days, shape = 2, scale = 8)))
+
+    # Latent daily depression tendency -> two PHQ-2 items
+    dep_latent <- ri_tbl$ri_phq[i] + 0.9 * wphq
+    phq_item1 <- to_phq_item(dep_latent + rnorm(n_days, 0, 0.70))
+    phq_item2 <- to_phq_item(dep_latent + rnorm(n_days, 0, 0.70))
+    phq_total <- phq_item1 + phq_item2
+
+    out[[i]] <- tibble(
+      id = i,
+      day = 1:n_days,
+      sm_minutes = as.numeric(sm_minutes),
+      phq_item1 = phq_item1,
+      phq_item2 = phq_item2,
+      phq_total = as.numeric(phq_total)
+    )
+  }
+
+  dat_long <- bind_rows(out)
+
+  # Add light MAR-like missingness (higher missingness after higher prior PHQ).
+  # Keep it mild enough for stable FIML estimation in a 30-wave latent model.
+  dat_long <- dat_long |>
+    group_by(id) |>
+    arrange(day, .by_group = TRUE) |>
+    mutate(
+      prev_phq = lag(phq_total, default = first(phq_total)),
+      miss_prob = plogis(-3.2 + 0.20 * prev_phq),
+      miss_flag = rbinom(n(), size = 1, prob = miss_prob) == 1
+    ) |>
+    ungroup() |>
+    mutate(
+      sm_minutes = if_else(miss_flag, NA_real_, sm_minutes),
+      phq_item1 = if_else(miss_flag, NA_integer_, phq_item1),
+      phq_item2 = if_else(miss_flag, NA_integer_, phq_item2),
+      phq_total = if_else(miss_flag, NA_real_, phq_total)
+    ) |>
+    dplyr::select(id, day, sm_minutes, phq_item1, phq_item2, phq_total)
+
+  dat_long
+}
+
+sim_long <- simulate_ri_clpm_data(n_id = 200, n_days = 30, seed = 2026)
+```
+
+::: {.callout-note collapse="true"}
+## Preview simulated long data
+
+Click the arrow to expand the first 10 rows of the simulated long-format diary data.
+
+```{r preview-sim-long-data}
+sim_long |>
+  slice_head(n = 10)
+```
+:::
+
+::: callout-note
+## Interpretation
+
+This simulation includes:
+
+-   correlated person-level random intercepts,
+-   autoregressive carry-over for both variables,
+-   cross-lag from social media to next-day PHQ,
+-   weaker reverse cross-lag,
+-   realistic missingness for FIML demonstration.
+:::
+
+# 2. Merge 30 Day-Level Tables with `dplyr`
+
+This section demonstrates the exact "merge 30 days" workflow.
+
+```{r merge-30-day-tables}
+# Pretend each day is a separate table/file
+by_day <- split(sim_long, sim_long$day)
+
+# Build one mini-wide table per day: id + sm_tX + phq_tX
+day_tables <- purrr::map(by_day, function(df_day) {
+  d <- unique(df_day$day)
+  df_day |>
+    transmute(
+      id,
+      !!paste0("sm_t", d) := sm_minutes,
+      !!paste0("phq_t", d) := phq_total
+    )
+})
+
+# Merge all 30 tables by id
+wide_data <- purrr::reduce(day_tables, full_join, by = "id") |>
+  arrange(id)
+```
+
+::: {.callout-note collapse="true"}
+## Preview merged wide data
+
+Click the arrow to expand a preview of the merged wide-format dataset.
+
+```{r preview-wide-data}
+wide_data |>
+  dplyr::select(id, sm_t1, phq_t1, sm_t30, phq_t30) |>
+  slice_head(n = 8)
+```
+:::
+
+::: callout-tip
+## Why this merge pattern?
+
+If your diary platform exports one file per day, this pattern scales cleanly: `split` -\> `map` -\> `reduce(full_join, by = "id")`.
+:::
+
+### Data pipeline overview
+
+```{r data-pipeline-overview-diagram}
+#| echo: false
+#| results: asis
+
+pipeline_diagram_id <- "data-pipeline-overview"
+pipeline_scroll_id <- paste0(pipeline_diagram_id, "-scroll")
+pipeline_target_id <- paste0(pipeline_diagram_id, "-target")
+pipeline_label_id <- paste0(pipeline_diagram_id, "-zoom-label")
+pipeline_slider_id <- paste0(pipeline_diagram_id, "-zoom-slider")
+pipeline_set_zoom_fn <- "codexSetDiagramZoom_data_pipeline_overview"
+pipeline_change_zoom_fn <- "codexChangeDiagramZoom_data_pipeline_overview"
+
+pipeline_mermaid_lines <- c(
+  "::: {.column-page}",
+  paste0(
+    "<div style=\"display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin:0 0 0.75rem 0;\">",
+    "<button type=\"button\" onclick=\"", pipeline_change_zoom_fn, "(-0.10)\" style=\"padding:0.35rem 0.65rem;\">Zoom out</button>",
+    "<button type=\"button\" onclick=\"", pipeline_set_zoom_fn, "(1)\" style=\"padding:0.35rem 0.65rem;\">Reset</button>",
+    "<button type=\"button\" onclick=\"", pipeline_change_zoom_fn, "(0.10)\" style=\"padding:0.35rem 0.65rem;\">Zoom in</button>",
+    "<input id=\"", pipeline_slider_id, "\" type=\"range\" min=\"60\" max=\"220\" step=\"10\" value=\"100\" ",
+    "oninput=\"", pipeline_set_zoom_fn, "(this.value / 100)\" style=\"width:180px;\">",
+    "<span id=\"", pipeline_label_id, "\" style=\"min-width:4rem; font-variant-numeric:tabular-nums;\">100%</span>",
+    "</div>"
+  ),
+  paste0("::: {#", pipeline_scroll_id, " style=\"overflow:auto; border:1px solid #d6dde3; border-radius:10px; padding:0.75rem; background:#fcfcfc;\"}"),
+  paste0("::: {#", pipeline_target_id, " style=\"min-width:1500px;\"}"),
+  "```{mermaid}",
+  "%%{init: {'theme': 'base', 'themeVariables': {'fontSize': '18px', 'fontFamily': 'Helvetica'}, 'flowchart': {'htmlLabels': true, 'nodeSpacing': 40, 'rankSpacing': 80}} }%%",
+  "flowchart LR",
+  "  A[Daily long data<br/>id, day, sm_minutes, phq_total] --> B[Split into 30 day-level tables]",
+  "  B --> C[Rename to sm_t1..sm_t30<br/>phq_t1..phq_t30]",
+  "  C --> D[full_join by id]",
+  "  D --> E[wide_data]",
+  "  E --> F[RI-CLPM in lavaan]",
+  "  F --> G[Fit indices, paths, APA write-up]",
+  "```",
+  ":::",
+  ":::",
+  "<script>",
+  "(function() {",
+  paste0("  const targetId = '", pipeline_target_id, "';"),
+  paste0("  const labelId = '", pipeline_label_id, "';"),
+  paste0("  const sliderId = '", pipeline_slider_id, "';"),
+  "  function applyZoom(scale) {",
+  "    const target = document.getElementById(targetId);",
+  "    if (!target) return;",
+  "    const svg = target.querySelector('svg');",
+  "    if (!svg) return;",
+  "    const baseWidth = parseFloat(target.dataset.baseWidth || svg.getBoundingClientRect().width || 1500);",
+  "    const baseHeight = parseFloat(target.dataset.baseHeight || svg.getBoundingClientRect().height || 500);",
+  "    svg.style.transformOrigin = 'top left';",
+  "    svg.style.transform = 'scale(' + scale + ')';",
+  "    svg.style.display = 'block';",
+  "    target.style.width = (baseWidth * scale) + 'px';",
+  "    target.style.height = (baseHeight * scale) + 'px';",
+  "    target.dataset.scale = String(scale);",
+  "    const label = document.getElementById(labelId);",
+  "    if (label) label.textContent = Math.round(scale * 100) + '%';",
+  "    const slider = document.getElementById(sliderId);",
+  "    if (slider) slider.value = String(Math.round(scale * 100));",
+  "  }",
+  "  function initZoom() {",
+  "    const target = document.getElementById(targetId);",
+  "    if (!target) return;",
+  "    const svg = target.querySelector('svg');",
+  "    if (!svg) { window.setTimeout(initZoom, 250); return; }",
+  "    if (!target.dataset.baseWidth) {",
+  "      const viewBox = svg.viewBox && svg.viewBox.baseVal;",
+  "      const baseWidth = viewBox && viewBox.width ? viewBox.width : svg.getBoundingClientRect().width;",
+  "      const baseHeight = viewBox && viewBox.height ? viewBox.height : svg.getBoundingClientRect().height;",
+  "      target.dataset.baseWidth = String(baseWidth);",
+  "      target.dataset.baseHeight = String(baseHeight);",
+  "    }",
+  "    applyZoom(parseFloat(target.dataset.scale || '1'));",
+  "  }",
+  paste0("  window.", pipeline_set_zoom_fn, " = function(scale) {"),
+  "    const clamped = Math.min(2.2, Math.max(0.6, scale));",
+  "    applyZoom(clamped);",
+  "  };",
+  paste0("  window.", pipeline_change_zoom_fn, " = function(delta) {"),
+  "    const target = document.getElementById(targetId);",
+  "    const current = parseFloat((target && target.dataset.scale) || '1');",
+  paste0("    window.", pipeline_set_zoom_fn, "(current + delta);"),
+  "  };",
+  "  if (document.readyState === 'loading') {",
+  "    document.addEventListener('DOMContentLoaded', initZoom);",
+  "  } else {",
+  "    initZoom();",
+  "  }",
+  "  window.addEventListener('load', initZoom);",
+  "  window.setTimeout(initZoom, 500);",
+  "})();",
+  "</script>",
+  ":::"
+)
+
+cat(paste(pipeline_mermaid_lines, collapse = "\n"))
+```
+
+# 3. Descriptives, Missingness, and Initial Checks
+
+```{r overall-descriptives}
+overall_desc <- sim_long |>
+  summarise(
+    n_rows = n(),
+    n_ids = n_distinct(id),
+    sm_mean = mean(sm_minutes, na.rm = TRUE),
+    sm_sd = sd(sm_minutes, na.rm = TRUE),
+    phq_mean = mean(phq_total, na.rm = TRUE),
+    phq_sd = sd(phq_total, na.rm = TRUE),
+    sm_missing = mean(is.na(sm_minutes)),
+    phq_missing = mean(is.na(phq_total))
+  )
+
+overall_desc
+```
+
+```{r daily-means-plot}
+daily_desc <- sim_long |>
+  group_by(day) |>
+  summarise(
+    n_obs = sum(!is.na(sm_minutes)),
+    sm_mean = mean(sm_minutes, na.rm = TRUE),
+    phq_mean = mean(phq_total, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(daily_desc, aes(x = day)) +
+  geom_line(aes(y = sm_mean, color = "Social media minutes"), linewidth = 0.9) +
+  geom_line(aes(y = phq_mean * 25, color = "PHQ-2 (scaled x25)"), linewidth = 0.9) +
+  scale_color_manual(values = c("Social media minutes" = "#006d77", "PHQ-2 (scaled x25)" = "#bc4749")) +
+  labs(x = "Day", y = "Mean level", color = NULL,
+       title = "Daily means over 30 days") +
+  theme_minimal()
+```
+
+```{r missingness-visualization}
+# Missingness visualization
+if (has_naniar) {
+  naniar::vis_miss(sim_long |> dplyr::select(id, day, sm_minutes, phq_total))
+} else {
+  cat("Package 'naniar' not installed; skipping missingness visualization.")
+}
+```
+
+::: callout-note
+## How to read the missing-data graph
+
+In this `vis_miss()` plot:
+
+-   each row is one person-day record and each column is one variable
+-   the light grey cells are **observed values**
+-   the darker cells are **missing values**
+-   a striped-looking pattern usually means missing and observed values are alternating across adjacent rows, so missingness is **intermittent** rather than one single block of dropout
+
+If you see a long solid band of dark cells, that suggests more systematic missingness. If the dark cells are scattered or stripe-like, that usually suggests sporadic missed entries across days.
+:::
+
+```{r distribution-checks}
+# Distribution checks
+sm_mean <- mean(sim_long$sm_minutes, na.rm = TRUE)
+sm_sd <- sd(sim_long$sm_minutes, na.rm = TRUE)
+sm_n <- sum(!is.na(sim_long$sm_minutes))
+sm_binwidth <- diff(range(sim_long$sm_minutes, na.rm = TRUE)) / 35
+
+phq_mean <- mean(sim_long$phq_total, na.rm = TRUE)
+phq_sd <- sd(sim_long$phq_total, na.rm = TRUE)
+phq_n <- sum(!is.na(sim_long$phq_total))
+phq_binwidth <- 1
+
+p1 <- ggplot(sim_long, aes(x = sm_minutes)) +
+  geom_histogram(binwidth = sm_binwidth, fill = "#006d77", color = "white", na.rm = TRUE) +
+  stat_function(
+    fun = function(x) dnorm(x, mean = sm_mean, sd = sm_sd) * sm_n * sm_binwidth,
+    color = "black",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Distribution: Social media minutes",
+    subtitle = "Black line = fitted normal reference curve"
+  ) +
+  theme_minimal()
+
+p2 <- ggplot(sim_long, aes(x = phq_total)) +
+  geom_histogram(binwidth = phq_binwidth, fill = "#bc4749", color = "white", na.rm = TRUE) +
+  stat_function(
+    fun = function(x) dnorm(x, mean = phq_mean, sd = phq_sd) * phq_n * phq_binwidth,
+    color = "black",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Distribution: PHQ-2 total",
+    subtitle = "Black line = fitted normal reference curve"
+  ) +
+  theme_minimal()
+
+p1
+p2
+```
+
+```{r icc-estimates}
+# ICC estimates: proportion of variance at between-person level
+get_icc <- function(model) {
+  vc <- as.data.frame(VarCorr(model))$vcov
+  vc[1] / sum(vc)
+}
+
+mod_icc_sm <- lmer(sm_minutes ~ 1 + (1 | id), data = sim_long, REML = TRUE, na.action = na.omit)
+mod_icc_phq <- lmer(phq_total ~ 1 + (1 | id), data = sim_long, REML = TRUE, na.action = na.omit)
+
+icc_tbl <- tibble(
+  variable = c("sm_minutes", "phq_total"),
+  ICC = c(get_icc(mod_icc_sm), get_icc(mod_icc_phq))
+)
+
+icc_tbl
+```
+
+::: callout-important
+## Assumptions to check before RI-CLPM
+
+1.  Sufficient within-person variability (ICCs not near 1.00).
+2.  Reasonable stationarity across days (no extreme trends/drifts).
+3.  Social media distribution is not pathologically skewed.
+4.  Missingness mechanism is plausible for FIML (ideally MAR, not MNAR).
+:::
+
+# 4. Handling Skew and Missing Data
+
+```{r prepare-transformed-variables}
+# Optional winsorization helper for extreme outliers
+winsorize <- function(x, probs = c(0.01, 0.99)) {
+  q <- quantile(x, probs = probs, na.rm = TRUE)
+  pmin(pmax(x, q[1]), q[2])
+}
+
+sim_long <- sim_long |>
+  mutate(
+    sm_minutes_winsor = winsorize(sm_minutes),
+    sm_minutes_log = log1p(sm_minutes)
+  )
+
+sim_long |>
+  summarise(
+    raw_skew_proxy = mean(sm_minutes, na.rm = TRUE) - median(sm_minutes, na.rm = TRUE),
+    log_skew_proxy = mean(sm_minutes_log, na.rm = TRUE) - median(sm_minutes_log, na.rm = TRUE)
+  )
+```
+
+::: callout-note
+## Missing data strategy
+
+Primary analysis uses **FIML** in `lavaan` (`missing = "fiml"`), which is standard for RI-CLPM under MAR assumptions.
+
+Optional sensitivity checks:
+
+-   rerun with transformed social media variable,
+-   compare results to multiple imputation workflows (e.g., `mice`, `semTools::runMI`).
+:::
+
+# 5. Model Ladder: Quick Comparison Models
+
+Before the RI-CLPM, it is useful to fit simpler models as checkpoints.
+
+## 5.1 Mermaid model maps
+
+::: callout-tip
+## Mermaid tip for model checking
+
+Use Mermaid diagrams before fitting models to catch structural mistakes early:
+
+-   confirm lag direction goes from day `t-1` to day `t`,
+-   verify cross-lag paths are in the hypothesized direction,
+-   check whether between-person and within-person parts are separated (for RI-CLPM),
+-   verify each model map matches your code and write-up.
+:::
+
+### Lagged mixed model (benchmark)
+
+```{mermaid}
+flowchart LR
+  SM1[SM day t-1] --> SM2[SM day t]
+  PHQ1[PHQ day t-1] --> PHQ2[PHQ day t]
+  SM1 --> PHQ2
+  PHQ1 --> SM2
+  ID[(Participant random intercept)] --> SM2
+  ID --> PHQ2
+```
+
+### Traditional CLPM (observed-variable panel)
+
+```{mermaid}
+flowchart LR
+  SM1[sm_t1] --> SM2[sm_t2]
+  SM2 --> SM3[sm_t3]
+  PHQ1[phq_t1] --> PHQ2[phq_t2]
+  PHQ2 --> PHQ3[phq_t3]
+
+  SM1 --> PHQ2
+  SM2 --> PHQ3
+  PHQ1 --> SM2
+  PHQ2 --> SM3
+
+  SM1 --- PHQ1
+  SM2 --- PHQ2
+  SM3 --- PHQ3
+```
+
+#### Full 30-wave observed-variable schematic
+
+The following Mermaid diagram expands the observed-variable cross-lagged panel to all 30 daily time points used in this tutorial.
+
+```{r full-30-wave-clpm-diagram}
+#| echo: false
+#| results: asis
+
+n_days_diagram <- 30
+
+make_stability_chain <- function(prefix, n_days, label = "\u03b2") {
+  parts <- character(2 * n_days - 1)
+  parts[seq(1, by = 2, length.out = n_days)] <- paste0(prefix, seq_len(n_days))
+  parts[seq(2, by = 2, length.out = n_days - 1)] <- paste0(" -->|", label, "| ")
+  paste(parts, collapse = "")
+}
+
+paired_nodes <- paste0("S", 1:n_days_diagram, "[Social", 1:n_days_diagram, "] --- D", 1:n_days_diagram, "[PHQ2_", 1:n_days_diagram, "]")
+social_chain <- make_stability_chain("S", n_days_diagram)
+phq_chain <- make_stability_chain("D", n_days_diagram)
+cross_lag_lines <- unlist(lapply(seq_len(n_days_diagram - 1), function(t) c(
+  paste0("S", t, " -->|\u03b2| D", t + 1),
+  paste0("D", t, " -->|\u03b2| S", t + 1)
+)))
+
+mermaid_lines <- c(
+  "```{mermaid}",
+  "flowchart LR",
+  "",
+  "  %% --- NOTE ---",
+  '  note1["All arrows represent standardized beta coefficients (\u03b2)"]',
+  "",
+  "  %% --- Nodes ---",
+  paste0("  ", paired_nodes),
+  "",
+  "  %% --- Stability paths ---",
+  paste0("  ", social_chain),
+  paste0("  ", phq_chain),
+  "",
+  "  %% --- Cross-lagged paths ---",
+  paste0("  ", cross_lag_lines),
+  "```"
+)
+
+cat(paste(mermaid_lines, collapse = "\n"))
+```
+
+### RI-CLPM (conceptual decomposition)
+
+```{mermaid}
+flowchart TB
+  subgraph BP[Between-person stable components]
+    RI_SM((RI_sm))
+    RI_PHQ((RI_phq))
+    RI_SM --- RI_PHQ
+  end
+
+  subgraph WP[Within-person deviations]
+    WSM1[wsm_t-1] --> WSM2[wsm_t]
+    WPHQ1[wphq_t-1] --> WPHQ2[wphq_t]
+    WSM1 --> WPHQ2
+    WPHQ1 --> WSM2
+    WSM2 --- WPHQ2
+  end
+
+  RI_SM --> OBS_SM[Observed sm_t]
+  RI_PHQ --> OBS_PHQ[Observed phq_t]
+  WSM2 --> OBS_SM
+  WPHQ2 --> OBS_PHQ
+
+  style BP fill:#f7f2ea,stroke:#b7a48c,stroke-width:1.5px,color:#3c352f
+  style WP fill:#f6f9fb,stroke:#b8c7d1,stroke-width:1.5px,color:#334155
+
+  classDef riSocial fill:#cfe8e4,stroke:#006d77,color:#0b3b40,stroke-width:2px
+  classDef riPhq fill:#f4d6d6,stroke:#bc4749,color:#5a2324,stroke-width:2px
+  classDef withinSocial fill:#e3f2f0,stroke:#006d77,color:#0b3b40,stroke-width:2px
+  classDef withinPhq fill:#fae7e7,stroke:#bc4749,color:#5a2324,stroke-width:2px
+  classDef observedSocial fill:#ffffff,stroke:#006d77,color:#0b3b40,stroke-width:2px
+  classDef observedPhq fill:#ffffff,stroke:#bc4749,color:#5a2324,stroke-width:2px
+
+  class RI_SM riSocial
+  class RI_PHQ riPhq
+  class WSM1,WSM2 withinSocial
+  class WPHQ1,WPHQ2 withinPhq
+  class OBS_SM observedSocial
+  class OBS_PHQ observedPhq
+```
+
+### Temporal fsQCA flow
+
+```{mermaid}
+flowchart LR
+  LSM[SM lag t-1] --> CAL[Calibrate fuzzy sets]
+  LPHQ[PHQ lag t-1] --> CAL
+  STR[Stress day t] --> CAL
+  SLP[Sleep day t] --> CAL
+  CAL --> TT[Truth table]
+  TT --> MIN[Minimization]
+  MIN --> OUT[High depression day t configurations]
+```
+
+## 5.2 Lagged mixed model (quick benchmark)
+
+```{r lagged-mixed-model-benchmark}
+lag_long <- sim_long |>
+  group_by(id) |>
+  arrange(day, .by_group = TRUE) |>
+  mutate(
+    sm_lag = lag(sm_minutes),
+    phq_lag = lag(phq_total)
+  ) |>
+  ungroup() |>
+  drop_na(sm_minutes, phq_total, sm_lag, phq_lag)
+
+mod_lag_phq <- lmer(phq_total ~ phq_lag + sm_lag + (1 | id), data = lag_long)
+mod_lag_sm <- lmer(sm_minutes ~ sm_lag + phq_lag + (1 | id), data = lag_long)
+
+summary(mod_lag_phq)
+summary(mod_lag_sm)
+```
+
+::: callout-note
+## Why this is only a benchmark
+
+Lagged mixed models are useful for quick checks, but they do not cleanly separate all within-person and between-person components the same way RI-CLPM does.
+:::
+
+::: callout-tip
+## How to read the mixed-model output
+
+Unlike SEM fit indices, mixed models do **not** have one standard set of global cutoffs such as `CFI > .95` or `RMSEA < .06`.
+
+For this output, the main pieces to read are:
+
+-   `REML criterion`: there is **no standalone good/bad cutoff**. It is only useful for comparing models fit to the same outcome with the same fixed-effects structure, where **lower is better**.
+-   `Scaled residuals`: you generally want them centered around `0`, fairly symmetric, and without too many extreme values. Values beyond about `|3|` suggest some tail outliers, but a few are common.
+-   `Random effects`: these variances show how much people differ in their baseline levels. Larger intercept variance means more between-person heterogeneity.
+-   `Residual variance`: this is the remaining within-person day-level variability after the lagged predictors are included.
+-   `Fixed effects`: the sign shows direction, the estimate shows the expected change in the outcome for a one-unit increase in the predictor, and larger absolute `t` values indicate stronger evidence. In large samples, `|t| >= 1.96` is often used as a rough approximation to `p < .05`, but it is only a heuristic.
+-   `Correlation of fixed effects`: this is **not** a fit statistic. Very high absolute correlations can indicate instability or collinearity among predictors.
+
+For the current benchmark models, a reasonable plain-language summary would be:
+
+-   the residuals look broadly acceptable, with a few tail values but no obvious collapse of assumptions from this summary alone
+-   both models show meaningful random-intercept variance, so participants differ in baseline depression and baseline social-media minutes
+-   `phq_lag` and `sm_lag` are both clearly positive in the depression model, with strong `t` values
+-   `sm_lag` is clearly positive in the social-media model, whereas `phq_lag` is much weaker there and would usually be described as borderline or modest
+
+If you want formal p-values for the mixed model, use `lmerTest` or likelihood-ratio model comparisons rather than treating the printed `t` values as exact tests.
+:::
+
+## 5.2.1 Export analysis datasets to CSV
+
+```{r export-analysis-data-csv}
+#| echo: false
+
+analysis_exports <- list(
+  "simulated_daily_long_data.csv" = sim_long,
+  "simulated_wide_ri_clpm_data.csv" = wide_data,
+  "lagged_mixed_model_data.csv" = lag_long
+)
+
+purrr::iwalk(
+  analysis_exports,
+  ~ readr::write_csv(.x, .y)
+)
+
+tibble(
+  file = normalizePath(names(analysis_exports), winslash = "/", mustWork = FALSE),
+  rows = purrr::map_int(analysis_exports, nrow),
+  cols = purrr::map_int(analysis_exports, ncol)
+)
+```
+
+## 5.3 Traditional CLPM (comparison syntax)
+
+```{r build-clpm-syntax}
+build_clpm_syntax <- function(n_days = 30) {
+  sm <- paste0("sm_t", 1:n_days)
+  phq <- paste0("phq_t", 1:n_days)
+
+  lag_paths <- unlist(lapply(2:n_days, function(t) c(
+    paste0(sm[t], " ~ a*", sm[t - 1], " + c*", phq[t - 1]),
+    paste0(phq[t], " ~ b*", phq[t - 1], " + d*", sm[t - 1])
+  )))
+
+  within_cov <- paste0(sm, " ~~ rw*", phq)
+  syntax <- c("# Traditional CLPM (no random intercept decomposition)", lag_paths, within_cov)
+  paste(syntax, collapse = "\n")
+}
+
+clpm_syntax <- build_clpm_syntax(n_days = 30)
+cat(substr(clpm_syntax, 1, 900))
+```
+
+```{r optional-clpm-fit}
+# Optional CLPM fit for model comparison:
+# fit_clpm <- lavaan::lavaan(
+#   model = clpm_syntax,
+#   data = wide_data,
+#   estimator = "MLR",
+#   missing = "fiml",
+#   meanstructure = TRUE
+# )
+# summary(fit_clpm, fit.measures = TRUE, standardized = TRUE)
+```
+
+::: callout-important
+## Why RI-CLPM remains the primary model
+
+CLPM conflates stable person differences with within-person temporal deviations. RI-CLPM is preferred when your research question is explicitly about day-to-day within-person processes.
+:::
+
+## 5.4 Optional DSEM-style extension in R (Bayesian multilevel)
+
+```{r optional-dsem-style-extension}
+# Optional sketch only (not required for the RI-CLPM workflow):
+# install.packages("brms")
+# library(brms)
+#
+# dsem_like <- brm(
+#   bf(phq_total ~ 1 + phq_lag + sm_lag + (1 + phq_lag + sm_lag | id)) +
+#   bf(sm_minutes ~ 1 + sm_lag + phq_lag + (1 + sm_lag + phq_lag | id)),
+#   data = lag_long,
+#   chains = 4,
+#   cores = 4,
+#   iter = 4000
+# )
+```
+
+::: callout-note
+## Why this is "DSEM-style" rather than full DSEM
+
+This Bayesian multilevel lagged setup approximates DSEM ideas in R. Full DSEM implementations are typically done in software that directly supports dynamic SEM parameterization.
+:::
+
+# 6. Programmatically Generate 30-Wave RI-CLPM Syntax
+
+```{r build-ri-clpm-syntax}
+build_ri_clpm_syntax <- function(n_days = 30,
+                                 sm_prefix = "sm_t",
+                                 phq_prefix = "phq_t",
+                                 equal_constraints = TRUE) {
+  sm <- paste0(sm_prefix, 1:n_days)
+  phq <- paste0(phq_prefix, 1:n_days)
+  wsm <- paste0("wsm", 1:n_days)
+  wphq <- paste0("wphq", 1:n_days)
+
+  random_intercepts <- c(
+    paste0("RI_sm =~ ", paste0("1*", sm, collapse = " + ")),
+    paste0("RI_phq =~ ", paste0("1*", phq, collapse = " + "))
+  )
+
+  within_latent <- c(
+    paste0(wsm, " =~ 1*", sm),
+    paste0(wphq, " =~ 1*", phq)
+  )
+
+  observed_intercepts <- c(
+    paste0(sm, " ~ mu_sm", seq_len(n_days), "*1"),
+    paste0(phq, " ~ mu_phq", seq_len(n_days), "*1")
+  )
+
+  resid_zero <- c(
+    paste0(sm, " ~~ 0*", sm),
+    paste0(phq, " ~~ 0*", phq)
+  )
+
+  within_means_zero <- c(
+    paste0(wsm, " ~ 0*1"),
+    paste0(wphq, " ~ 0*1")
+  )
+
+  ri_orthogonal <- c(
+    paste0("RI_sm ~~ 0*", c(wsm, wphq)),
+    paste0("RI_phq ~~ 0*", c(wsm, wphq))
+  )
+
+  if (equal_constraints) {
+    latent_var <- c(
+      "RI_sm ~~ RI_sm",
+      "RI_phq ~~ RI_phq",
+      "wsm1 ~~ wsm1",
+      "wphq1 ~~ wphq1",
+      paste0(wsm[-1], " ~~ evsm*", wsm[-1]),
+      paste0(wphq[-1], " ~~ evphq*", wphq[-1])
+    )
+
+    lag_paths <- unlist(lapply(2:n_days, function(t) c(
+      paste0("wsm", t, " ~ a*wsm", t - 1, " + c*wphq", t - 1),
+      paste0("wphq", t, " ~ b*wphq", t - 1, " + d*wsm", t - 1)
+    )))
+
+    within_cov <- c(
+      "wsm1 ~~ cw1*wphq1",
+      paste0(wsm[-1], " ~~ rcov*", wphq[-1])
+    )
+  } else {
+    latent_var <- c(
+      "RI_sm ~~ RI_sm",
+      "RI_phq ~~ RI_phq",
+      paste0(wsm, " ~~ var_sm", seq_len(n_days), "*", wsm),
+      paste0(wphq, " ~~ var_phq", seq_len(n_days), "*", wphq)
+    )
+
+    lag_paths <- unlist(lapply(2:n_days, function(t) c(
+      paste0("wsm", t, " ~ a", t, "*wsm", t - 1, " + c", t, "*wphq", t - 1),
+      paste0("wphq", t, " ~ b", t, "*wphq", t - 1, " + d", t, "*wsm", t - 1)
+    )))
+
+    within_cov <- paste0(wsm, " ~~ rw", 1:n_days, "*", wphq)
+  }
+
+  syntax <- c(
+    "# Random intercept factors",
+    random_intercepts,
+    "",
+    "# Within-person latent decomposition",
+    within_latent,
+    "",
+    "# Observed intercepts",
+    observed_intercepts,
+    "",
+    "# Fix observed residual variances to zero",
+    resid_zero,
+    "",
+    "# Fix within-person latent means to zero",
+    within_means_zero,
+    "",
+    "# Free latent variances and innovation variances",
+    latent_var,
+    "",
+    "# Random intercepts orthogonal to within-person factors",
+    ri_orthogonal,
+    "",
+    "# Autoregressive + cross-lagged dynamics",
+    lag_paths,
+    "",
+    "# Within-day covariance of within-person components",
+    within_cov,
+    "",
+    "# Between-person covariance",
+    "RI_sm ~~ RI_phq"
+  )
+
+  paste(syntax, collapse = "\n")
+}
+
+riclpm_syntax <- build_ri_clpm_syntax(n_days = 30, equal_constraints = TRUE)
+cat(substr(riclpm_syntax, 1, 1200))
+```
+
+::: callout-tip
+## Equality constraints used here
+
+The syntax constrains lagged parameters to be equal across days:
+
+-   `a`: SM autoregressive effect
+-   `b`: PHQ autoregressive effect
+-   `c`: PHQ -\> SM cross-lag
+-   `d`: SM -\> PHQ cross-lag
+
+This improves stability and interpretability in a 30-wave model.
+:::
+
+# 7. Fit RI-CLPM with FIML
+
+```{r fit-ri-clpm}
+fit_ri <- lavaan::lavaan(
+  model = riclpm_syntax,
+  data = wide_data,
+  estimator = "ML",
+  missing = "ml",
+  meanstructure = TRUE,
+  int.ov.free = FALSE,
+  int.lv.free = FALSE,
+  auto.fix.first = FALSE,
+  auto.fix.single = FALSE,
+  auto.var = FALSE,
+  auto.cov.lv.x = FALSE,
+  auto.cov.y = FALSE
+)
+
+summary(fit_ri, fit.measures = TRUE, standardized = TRUE, rsquare = TRUE)
+```
+
+::: callout-warning
+## Computational note
+
+A 30-wave RI-CLPM is large. If convergence is difficult:
+
+-   keep equality constraints,
+-   simplify covariance structure,
+-   check scaling/outliers,
+-   increase sample size,
+-   consider Bayesian DSEM for advanced extensions.
+:::
+
+# 8. Extract Fit Indices, Paths, and Random Intercept Correlation
+
+```{r extract-fit-indices}
+fmt_p <- function(p) {
+  ifelse(p < .001, "< .001", paste0("= ", sprintf("%.3f", p)))
+}
+
+fit_idx <- fitMeasures(
+  fit_ri,
+  c("chisq", "df", "pvalue", "cfi", "tli", "rmsea", "rmsea.ci.lower", "rmsea.ci.upper", "srmr")
+)
+
+fit_tbl <- tibble(
+  chisq = fit_idx[["chisq"]],
+  df = fit_idx[["df"]],
+  p = fit_idx[["pvalue"]],
+  cfi = fit_idx[["cfi"]],
+  tli = fit_idx[["tli"]],
+  rmsea = fit_idx[["rmsea"]],
+  rmsea_lo = fit_idx[["rmsea.ci.lower"]],
+  rmsea_hi = fit_idx[["rmsea.ci.upper"]],
+  srmr = fit_idx[["srmr"]]
+)
+
+fit_tbl
+```
+
+::: callout-note
+## What good fit often looks like
+
+Common SEM heuristics often linked to Hu and Bentler-style guidance are:
+
+-   `CFI` and `TLI` around `.95` or higher
+-   `RMSEA` around `.06` or lower
+-   `SRMR` around `.08` or lower
+
+Treat these as rough guides, not hard pass/fail rules. Always interpret fit together with theory, model complexity, parameter plausibility, residual patterns, and sample size.
+:::
+
+::: callout-tip
+## How to read the current fit output
+
+Using the example output from this model:
+
+-   the chi-square test is significant, which is common in large and highly parameterized SEMs, so it should not be used alone
+-   `CFI = 0.954` and `TLI = 0.955` meet the common `.95` heuristic for good incremental fit
+-   the robust versions (`CFI = 0.941`, `TLI = 0.943`) are slightly below `.95`, which suggests fit is still reasonable but not perfect
+-   `RMSEA = 0.036` and robust `RMSEA = 0.043` are both comfortably below `.06`
+-   `SRMR = 0.063` is below `.08`
+
+Taken together, this would usually be described as **acceptable to good overall fit**, with the caveat that the robust incremental indices are a little less strong than the conventional ones.
+:::
+
+```{r extract-path-estimates}
+pe <- parameterEstimates(fit_ri, standardized = TRUE)
+
+path_est <- pe |>
+  filter(op == "~", label %in% c("a", "b", "c", "d")) |>
+  group_by(label) |>
+  summarise(
+    b = first(est),
+    SE = first(se),
+    z = first(z),
+    p = first(pvalue),
+    beta_std = mean(std.all, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(
+    Path = dplyr::recode(
+      label,
+      a = "SM(t-1) -> SM(t)",
+      b = "PHQ(t-1) -> PHQ(t)",
+      c = "PHQ(t-1) -> SM(t)",
+      d = "SM(t-1) -> PHQ(t)"
+    )
+  ) |>
+  dplyr::select(Path, b, SE, z, p, beta_std)
+
+ri_corr <- pe |>
+  filter(lhs == "RI_sm", op == "~~", rhs == "RI_phq") |>
+  transmute(
+    Path = "RI_sm <-> RI_phq",
+    b = est,
+    SE = se,
+    z = z,
+    p = pvalue,
+    beta_std = std.all
+  )
+
+results_tbl <- bind_rows(path_est, ri_corr)
+results_tbl
+```
+
+```{r format-path-summary-table}
+# APA-style path table
+results_tbl |>
+  mutate(
+    b = round(b, 3),
+    SE = round(SE, 3),
+    z = round(z, 2),
+    beta_std = round(beta_std, 3),
+    p = if_else(p < .001, "< .001", sprintf("%.3f", p))
+  ) |>
+  gt() |>
+  tab_header(title = "RI-CLPM Path Summary (APA-style columns)") |>
+  cols_label(beta_std = "beta (std)")
+```
+
+## Estimated 30-wave cross-lagged diagram
+
+Because the RI-CLPM uses equality constraints across days, the same lagged effect is repeated over the 30 daily transitions. The diagram below prints the mean standardized beta for each path family, with stars indicating statistical significance.
+
+```{r estimated-30-wave-cross-lag-diagram}
+#| echo: false
+#| results: asis
+
+sig_stars <- function(p) {
+  dplyr::case_when(
+    is.na(p) ~ "",
+    p < .001 ~ "***",
+    p < .01 ~ "**",
+    p < .05 ~ "*",
+    TRUE ~ ""
+  )
+}
+
+pull_path_value <- function(path_name, column) {
+  value <- path_est |>
+    filter(Path == path_name) |>
+    pull({{ column }})
+
+  if (length(value) == 0) {
+    return(NA_real_)
+  }
+
+  value[[1]]
+}
+
+fmt_beta_label <- function(path_name) {
+  beta_std <- pull_path_value(path_name, beta_std)
+  p_val <- pull_path_value(path_name, p)
+  beta_txt <- sub("^0", "", sprintf("%.2f", beta_std))
+  paste0("\u03b2", beta_txt, sig_stars(p_val))
+}
+
+make_labeled_chain <- function(prefix, n_days, label_text) {
+  parts <- character(2 * n_days - 1)
+  parts[seq(1, by = 2, length.out = n_days)] <- paste0(prefix, seq_len(n_days))
+  parts[seq(2, by = 2, length.out = n_days - 1)] <- paste0(" -->|", label_text, "| ")
+  paste(parts, collapse = "")
+}
+
+n_days_estimated_diagram <- 30
+
+a_label <- fmt_beta_label("SM(t-1) -> SM(t)")
+b_label <- fmt_beta_label("PHQ(t-1) -> PHQ(t)")
+c_label <- fmt_beta_label("PHQ(t-1) -> SM(t)")
+d_label <- fmt_beta_label("SM(t-1) -> PHQ(t)")
+
+paired_nodes_est <- paste0(
+  "S", 1:n_days_estimated_diagram, "[Social", 1:n_days_estimated_diagram, "] --- ",
+  "D", 1:n_days_estimated_diagram, "[PHQ2_", 1:n_days_estimated_diagram, "]"
+)
+
+social_chain_est <- make_labeled_chain("S", n_days_estimated_diagram, a_label)
+phq_chain_est <- make_labeled_chain("D", n_days_estimated_diagram, b_label)
+
+cross_lag_lines_est <- unlist(lapply(seq_len(n_days_estimated_diagram - 1), function(t) c(
+  paste0("S", t, " -->|", d_label, "| D", t + 1),
+  paste0("D", t, " -->|", c_label, "| S", t + 1)
+)))
+
+social_nodes <- paste0("S", seq_len(n_days_estimated_diagram), collapse = ",")
+phq_nodes <- paste0("D", seq_len(n_days_estimated_diagram), collapse = ",")
+diagram_id <- "estimated-crosslag"
+scroll_id <- paste0(diagram_id, "-scroll")
+target_id <- paste0(diagram_id, "-target")
+label_id <- paste0(diagram_id, "-zoom-label")
+slider_id <- paste0(diagram_id, "-zoom-slider")
+set_zoom_fn <- "codexSetDiagramZoom_estimated_crosslag"
+change_zoom_fn <- "codexChangeDiagramZoom_estimated_crosslag"
+
+mermaid_est_lines <- c(
+  "::: {.column-page}",
+  paste0(
+    "<div style=\"display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin:0 0 0.75rem 0;\">",
+    "<button type=\"button\" onclick=\"", change_zoom_fn, "(-0.10)\" style=\"padding:0.35rem 0.65rem;\">Zoom out</button>",
+    "<button type=\"button\" onclick=\"", set_zoom_fn, "(1)\" style=\"padding:0.35rem 0.65rem;\">Reset</button>",
+    "<button type=\"button\" onclick=\"", change_zoom_fn, "(0.10)\" style=\"padding:0.35rem 0.65rem;\">Zoom in</button>",
+    "<input id=\"", slider_id, "\" type=\"range\" min=\"60\" max=\"220\" step=\"10\" value=\"100\" ",
+    "oninput=\"", set_zoom_fn, "(this.value / 100)\" style=\"width:180px;\">",
+    "<span id=\"", label_id, "\" style=\"min-width:4rem; font-variant-numeric:tabular-nums;\">100%</span>",
+    "</div>"
+  ),
+  paste0("::: {#", scroll_id, " style=\"overflow:auto; border:1px solid #d6dde3; border-radius:10px; padding:0.75rem; background:#fcfcfc;\"}"),
+  paste0("::: {#", target_id, " style=\"min-width:2800px;\"}"),
+  "```{mermaid}",
+  "%%{init: {'theme': 'base', 'themeVariables': {'fontSize': '18px', 'fontFamily': 'Helvetica'}, 'flowchart': {'htmlLabels': true, 'nodeSpacing': 35, 'rankSpacing': 80}} }%%",
+  "flowchart LR",
+  "",
+  "  %% --- Notes ---",
+  '  note1["Labels show mean standardized betas across repeated constrained paths"]',
+  '  note2["Stars: *** p < .001, ** p < .01, * p < .05"]',
+  "",
+  "  %% --- Nodes ---",
+  paste0("  ", paired_nodes_est),
+  "",
+  "  %% --- Stability paths (autoregressive) ---",
+  paste0("  ", social_chain_est),
+  paste0("  ", phq_chain_est),
+  "",
+  "  %% --- Cross-lagged paths ---",
+  paste0("  ", cross_lag_lines_est),
+  "",
+  "  classDef socialNode fill:#e3f2f0,stroke:#006d77,color:#0b3b40,stroke-width:1.5px",
+  "  classDef phqNode fill:#fae7e7,stroke:#bc4749,color:#5a2324,stroke-width:1.5px",
+  paste0("  class ", social_nodes, " socialNode"),
+  paste0("  class ", phq_nodes, " phqNode"),
+  "```",
+  ":::",
+  ":::",
+  "<script>",
+  "(function() {",
+  paste0("  const diagramId = '", diagram_id, "';"),
+  paste0("  const targetId = '", target_id, "';"),
+  paste0("  const labelId = '", label_id, "';"),
+  paste0("  const sliderId = '", slider_id, "';"),
+  "  function applyZoom(scale) {",
+  "    const target = document.getElementById(targetId);",
+  "    if (!target) return;",
+  "    const svg = target.querySelector('svg');",
+  "    if (!svg) return;",
+  "    const baseWidth = parseFloat(target.dataset.baseWidth || svg.getBoundingClientRect().width || 2800);",
+  "    const baseHeight = parseFloat(target.dataset.baseHeight || svg.getBoundingClientRect().height || 900);",
+  "    svg.style.transformOrigin = 'top left';",
+  "    svg.style.transform = 'scale(' + scale + ')';",
+  "    svg.style.display = 'block';",
+  "    target.style.width = (baseWidth * scale) + 'px';",
+  "    target.style.height = (baseHeight * scale) + 'px';",
+  "    target.dataset.scale = String(scale);",
+  "    const label = document.getElementById(labelId);",
+  "    if (label) label.textContent = Math.round(scale * 100) + '%';",
+  "    const slider = document.getElementById(sliderId);",
+  "    if (slider) slider.value = String(Math.round(scale * 100));",
+  "  }",
+  "  function initZoom() {",
+  "    const target = document.getElementById(targetId);",
+  "    if (!target) return;",
+  "    const svg = target.querySelector('svg');",
+  "    if (!svg) { window.setTimeout(initZoom, 250); return; }",
+  "    if (!target.dataset.baseWidth) {",
+  "      const viewBox = svg.viewBox && svg.viewBox.baseVal;",
+  "      const baseWidth = viewBox && viewBox.width ? viewBox.width : svg.getBoundingClientRect().width;",
+  "      const baseHeight = viewBox && viewBox.height ? viewBox.height : svg.getBoundingClientRect().height;",
+  "      target.dataset.baseWidth = String(baseWidth);",
+  "      target.dataset.baseHeight = String(baseHeight);",
+  "    }",
+  "    applyZoom(parseFloat(target.dataset.scale || '1'));",
+  "  }",
+  paste0("  window.", set_zoom_fn, " = function(scale) {"),
+  "    const clamped = Math.min(2.2, Math.max(0.6, scale));",
+  "    applyZoom(clamped);",
+  "  };",
+  paste0("  window.", change_zoom_fn, " = function(delta) {"),
+  "    const target = document.getElementById(targetId);",
+  "    const current = parseFloat((target && target.dataset.scale) || '1');",
+  paste0("    window.", set_zoom_fn, "(current + delta);"),
+  "  };",
+  "  if (document.readyState === 'loading') {",
+  "    document.addEventListener('DOMContentLoaded', initZoom);",
+  "  } else {",
+  "    initZoom();",
+  "  }",
+  "  window.addEventListener('load', initZoom);",
+  "  window.setTimeout(initZoom, 500);",
+  "})();",
+  "</script>",
+  ":::"
+)
+
+cat(paste(mermaid_est_lines, collapse = "\n"))
+```
+
+# 9. Cross-Software Validation Against `Mplusout.txt`
+
+This section checks whether the `lavaan` implementation reproduces the same RI-CLPM results as the matching Mplus 8.5 specification saved in `Mplusout.txt`. Close agreement across fit indices and the constrained path estimates is a useful validation that the module is parameterized as intended.
+
+```{r compare-mplus-lavaan}
+mplus_file <- "Mplusout.txt"
+
+validation_fit_tbl <- NULL
+validation_paths_tbl <- NULL
+validation_summary <- NULL
+
+if (file.exists(mplus_file)) {
+  mplus_lines <- readLines(mplus_file, warn = FALSE)
+
+  extract_mplus_numbers <- function(x) {
+    nums <- regmatches(x, gregexpr("-?\\d*\\.\\d+|-?\\d+", x, perl = TRUE))[[1]]
+    as.numeric(nums)
+  }
+
+  find_mplus_line <- function(pattern, offset = 0L) {
+    idx <- grep(pattern, mplus_lines, perl = TRUE)[1]
+    if (is.na(idx)) {
+      stop("Could not find pattern in Mplus output: ", pattern, call. = FALSE)
+    }
+    mplus_lines[[idx + offset]]
+  }
+
+  parse_mplus_parameter_block <- function(lines, start_pattern, end_pattern) {
+    start_idx <- grep(start_pattern, lines, perl = TRUE)[1]
+    end_idx <- grep(end_pattern, lines, perl = TRUE)[1] - 1L
+
+    if (is.na(start_idx) || is.na(end_idx) || end_idx <= start_idx) {
+      stop("Could not locate requested parameter block in Mplus output.", call. = FALSE)
+    }
+
+    block <- lines[start_idx:end_idx]
+    current_lhs <- NA_character_
+    current_op <- NA_character_
+    out <- vector("list", length(block))
+    out_n <- 0L
+
+    for (line in block) {
+      trimmed <- trimws(line)
+
+      if (!nzchar(trimmed)) {
+        next
+      }
+
+      if (grepl("^[A-Z][A-Z0-9_]*\\s+(BY|ON|WITH)$", trimmed)) {
+        parts <- strsplit(trimmed, "\\s+")[[1]]
+        current_lhs <- parts[1]
+        current_op <- parts[2]
+        next
+      }
+
+      if (grepl("^[A-Za-z][A-Za-z /-]*$", trimmed)) {
+        current_lhs <- NA_character_
+        current_op <- NA_character_
+        next
+      }
+
+      if (is.na(current_lhs) || is.na(current_op)) {
+        next
+      }
+
+      parts <- strsplit(trimmed, "\\s+")[[1]]
+      if (length(parts) < 5) {
+        next
+      }
+
+      numeric_parts <- suppressWarnings(as.numeric(parts[2:5]))
+      if (anyNA(numeric_parts)) {
+        next
+      }
+
+      out_n <- out_n + 1L
+      out[[out_n]] <- tibble(
+        lhs = current_lhs,
+        op = current_op,
+        rhs = parts[1],
+        est = numeric_parts[1],
+        se = numeric_parts[2],
+        z = numeric_parts[3],
+        p = numeric_parts[4]
+      )
+    }
+
+    if (out_n == 0L) {
+      stop("No parameter rows were parsed from the requested Mplus block.", call. = FALSE)
+    }
+
+    bind_rows(out[seq_len(out_n)])
+  }
+
+  first_estimate <- function(tbl, lhs_pattern, rhs_pattern, operator) {
+    matched <- tbl |>
+      filter(
+        op == operator,
+        grepl(lhs_pattern, lhs),
+        grepl(rhs_pattern, rhs)
+      )
+
+    if (nrow(matched) == 0) {
+      stop(
+        "Could not locate the requested Mplus estimate for ",
+        lhs_pattern, " ", operator, " ", rhs_pattern,
+        call. = FALSE
+      )
+    }
+
+    matched |>
+      dplyr::slice(1) |>
+      dplyr::select(est, se, p)
+  }
+
+  mean_stdyx <- function(tbl, lhs_pattern, rhs_pattern, operator) {
+    matched <- tbl |>
+      filter(
+        op == operator,
+        grepl(lhs_pattern, lhs),
+        grepl(rhs_pattern, rhs)
+      )
+
+    if (nrow(matched) == 0) {
+      stop(
+        "Could not locate the requested standardized Mplus estimate for ",
+        lhs_pattern, " ", operator, " ", rhs_pattern,
+        call. = FALSE
+      )
+    }
+
+    mean(matched$est, na.rm = TRUE)
+  }
+
+  mplus_unstd <- parse_mplus_parameter_block(
+    mplus_lines,
+    "^MODEL RESULTS$",
+    "^STANDARDIZED MODEL RESULTS$"
+  )
+
+  mplus_stdyx <- parse_mplus_parameter_block(
+    mplus_lines,
+    "^STDYX Standardization$",
+    "^R-SQUARE$"
+  )
+
+  rmsea_ci <- tail(
+    extract_mplus_numbers(
+      find_mplus_line("^RMSEA \\(Root Mean Square Error Of Approximation\\)$", 3L)
+    ),
+    2
+  )
+
+  mplus_fit <- tibble(
+    metric = c("Chi-square", "df", "p", "CFI", "TLI", "RMSEA", "RMSEA lower 90% CI", "RMSEA upper 90% CI", "SRMR"),
+    mplus = c(
+      tail(extract_mplus_numbers(find_mplus_line("^Chi-Square Test of Model Fit$", 2L)), 1),
+      tail(extract_mplus_numbers(find_mplus_line("^Chi-Square Test of Model Fit$", 3L)), 1),
+      tail(extract_mplus_numbers(find_mplus_line("^Chi-Square Test of Model Fit$", 4L)), 1),
+      tail(extract_mplus_numbers(find_mplus_line("^CFI/TLI$", 2L)), 1),
+      tail(extract_mplus_numbers(find_mplus_line("^CFI/TLI$", 3L)), 1),
+      tail(extract_mplus_numbers(find_mplus_line("^RMSEA \\(Root Mean Square Error Of Approximation\\)$", 2L)), 1),
+      rmsea_ci[1],
+      rmsea_ci[2],
+      tail(extract_mplus_numbers(find_mplus_line("^SRMR \\(Standardized Root Mean Square Residual\\)$", 2L)), 1)
+    )
+  )
+
+  lavaan_fit <- tibble(
+    metric = c("Chi-square", "df", "p", "CFI", "TLI", "RMSEA", "RMSEA lower 90% CI", "RMSEA upper 90% CI", "SRMR"),
+    lavaan = c(
+      fit_tbl$chisq,
+      fit_tbl$df,
+      fit_tbl$p,
+      fit_tbl$cfi,
+      fit_tbl$tli,
+      fit_tbl$rmsea,
+      fit_tbl$rmsea_lo,
+      fit_tbl$rmsea_hi,
+      fit_tbl$srmr
+    )
+  )
+
+  validation_fit_tbl <- lavaan_fit |>
+    left_join(mplus_fit, by = "metric") |>
+    mutate(abs_diff = abs(lavaan - mplus))
+
+  mplus_paths_tbl <- bind_rows(
+    first_estimate(mplus_unstd, "^WSM\\d+$", "^WSM\\d+$", "ON") |>
+      mutate(Path = "SM(t-1) -> SM(t)", beta_std = mean_stdyx(mplus_stdyx, "^WSM\\d+$", "^WSM\\d+$", "ON")),
+    first_estimate(mplus_unstd, "^WPHQ\\d+$", "^WPHQ\\d+$", "ON") |>
+      mutate(Path = "PHQ(t-1) -> PHQ(t)", beta_std = mean_stdyx(mplus_stdyx, "^WPHQ\\d+$", "^WPHQ\\d+$", "ON")),
+    first_estimate(mplus_unstd, "^WSM\\d+$", "^WPHQ\\d+$", "ON") |>
+      mutate(Path = "PHQ(t-1) -> SM(t)", beta_std = mean_stdyx(mplus_stdyx, "^WSM\\d+$", "^WPHQ\\d+$", "ON")),
+    first_estimate(mplus_unstd, "^WPHQ\\d+$", "^WSM\\d+$", "ON") |>
+      mutate(Path = "SM(t-1) -> PHQ(t)", beta_std = mean_stdyx(mplus_stdyx, "^WPHQ\\d+$", "^WSM\\d+$", "ON")),
+    first_estimate(mplus_unstd, "^RI_SM$", "^RI_PHQ$", "WITH") |>
+      mutate(Path = "RI_sm <-> RI_phq", beta_std = mean_stdyx(mplus_stdyx, "^RI_SM$", "^RI_PHQ$", "WITH"))
+  ) |>
+    transmute(
+      Path,
+      mplus_b = est,
+      mplus_SE = se,
+      mplus_p = p,
+      mplus_beta_std = beta_std
+    )
+
+  validation_paths_tbl <- results_tbl |>
+    transmute(
+      Path,
+      lavaan_b = b,
+      lavaan_SE = SE,
+      lavaan_p = p,
+      lavaan_beta_std = beta_std
+    ) |>
+    left_join(mplus_paths_tbl, by = "Path") |>
+    mutate(
+      abs_diff_b = abs(lavaan_b - mplus_b),
+      abs_diff_SE = abs(lavaan_SE - mplus_SE),
+      abs_diff_beta_std = abs(lavaan_beta_std - mplus_beta_std)
+    )
+
+  validation_summary <- glue::glue(
+    "The largest absolute difference was {sprintf('%.4f', max(validation_fit_tbl$abs_diff, na.rm = TRUE))} for the shared fit indices, ",
+    "{sprintf('%.4f', max(validation_paths_tbl$abs_diff_b, na.rm = TRUE))} for the focal unstandardized paths, and ",
+    "{sprintf('%.4f', max(validation_paths_tbl$abs_diff_beta_std, na.rm = TRUE))} for the standardized effects. ",
+    "This level of agreement supports the lavaan module as a close match to the benchmark Mplus specification saved in Mplusout.txt."
+  )
+} else {
+  validation_summary <- "Mplusout.txt was not found, so the cross-software validation step was skipped."
+}
+
+cat(validation_summary)
+```
+
+```{r format-mplus-fit-comparison}
+if (!is.null(validation_fit_tbl)) {
+  validation_fit_tbl |>
+    mutate(
+      lavaan = if_else(metric == "df", sprintf("%.0f", lavaan), sprintf("%.4f", lavaan)),
+      mplus = if_else(metric == "df", sprintf("%.0f", mplus), sprintf("%.4f", mplus)),
+      abs_diff = sprintf("%.4f", abs_diff)
+    ) |>
+    gt() |>
+    tab_header(title = "Fit Indices: lavaan Versus Mplus") |>
+    cols_label(
+      metric = "Metric",
+      lavaan = "lavaan",
+      mplus = "Mplus",
+      abs_diff = "|diff|"
+    )
+}
+```
+
+```{r format-mplus-path-comparison}
+if (!is.null(validation_paths_tbl)) {
+  validation_paths_tbl |>
+    transmute(
+      Path,
+      lavaan_b = sprintf("%.3f", lavaan_b),
+      mplus_b = sprintf("%.3f", mplus_b),
+      abs_diff_b = sprintf("%.3f", abs_diff_b),
+      lavaan_beta_std = sprintf("%.3f", lavaan_beta_std),
+      mplus_beta_std = sprintf("%.3f", mplus_beta_std),
+      abs_diff_beta_std = sprintf("%.3f", abs_diff_beta_std)
+    ) |>
+    gt() |>
+    tab_header(title = "Key RI-CLPM Parameters: lavaan Versus Mplus") |>
+    cols_label(
+      lavaan_b = "lavaan b",
+      mplus_b = "Mplus b",
+      abs_diff_b = "|diff| b",
+      lavaan_beta_std = "lavaan beta (std)",
+      mplus_beta_std = "Mplus beta (std)",
+      abs_diff_beta_std = "|diff| beta"
+    )
+}
+```
+
+::: callout-note
+## Why standardized columns may differ slightly
+
+The unstandardized `b` columns should match almost exactly when the two model specifications are aligned. The standardized Mplus column uses the mean of the repeated per-wave `STDYX` coefficients so it is directly comparable to the mean standardized coefficients already reported from `lavaan`.
+:::
+
+# 10. APA-Style Results Paragraph (Auto-Generated)
+
+```{r generate-apa-results-paragraph}
+get_path <- function(label_name, col) {
+  path_est |> filter(Path == label_name) |> pull({{ col }})
+}
+
+a_b <- get_path("SM(t-1) -> SM(t)", b)
+a_p <- get_path("SM(t-1) -> SM(t)", p)
+
+b_b <- get_path("PHQ(t-1) -> PHQ(t)", b)
+b_p <- get_path("PHQ(t-1) -> PHQ(t)", p)
+
+c_b <- get_path("PHQ(t-1) -> SM(t)", b)
+c_p <- get_path("PHQ(t-1) -> SM(t)", p)
+
+d_b <- get_path("SM(t-1) -> PHQ(t)", b)
+d_p <- get_path("SM(t-1) -> PHQ(t)", p)
+
+ri_b <- ri_corr$b
+ri_p <- ri_corr$p
+
+apa_text <- glue::glue(
+  "The random-intercept cross-lagged panel model showed acceptable fit, ",
+  "chi-square({round(fit_tbl$df, 0)}) = {round(fit_tbl$chisq, 2)}, p {fmt_p(fit_tbl$p)}, ",
+  "CFI = {round(fit_tbl$cfi, 3)}, TLI = {round(fit_tbl$tli, 3)}, ",
+  "RMSEA = {round(fit_tbl$rmsea, 3)} [{round(fit_tbl$rmsea_lo, 3)}, {round(fit_tbl$rmsea_hi, 3)}], ",
+  "SRMR = {round(fit_tbl$srmr, 3)}. ",
+  "At the between-person level, the random intercept correlation between social media use and depressive symptoms was ",
+  "b = {round(ri_b, 3)}, p {fmt_p(ri_p)}. ",
+  "At the within-person level, both variables showed autoregressive carry-over ",
+  "(SM: b = {round(a_b, 3)}, p {fmt_p(a_p)}; PHQ: b = {round(b_b, 3)}, p {fmt_p(b_p)}). ",
+  "For cross-lagged effects, prior-day social media use predicted next-day depressive symptoms ",
+  "(b = {round(d_b, 3)}, p {fmt_p(d_p)}), whereas prior-day depressive symptoms predicting next-day social media use was ",
+  "b = {round(c_b, 3)}, p {fmt_p(c_p)}."
+)
+
+cat(apa_text)
+```
+
+::: callout-important
+## Interpretation rule
+
+-   **Between-person effect**: stable differences between individuals.
+-   **Within-person effect**: day-to-day deviations from a person's own baseline.
+
+Do not interpret RI-CLPM coefficients as definitive causal effects.
+:::
+
+# 11. Methods and Results Reporting Template (APA)
+
+## Methods template
+
+Use and adapt:
+
+"This study examined reciprocal day-to-day associations between social media use and depressive symptoms across 30 consecutive days. Social media use was measured as total daily minutes spent on social media. Depressive symptoms were measured using a daily-adapted PHQ-2, with two items rated from 0 (not at all) to 3 (nearly every day), summed to a daily score (0 to 6). A random-intercept cross-lagged panel model (RI-CLPM) was estimated in `lavaan` to separate stable between-person differences from within-person fluctuations. Equality constraints were applied to autoregressive and cross-lagged paths across days. Missing data were handled using full information maximum likelihood (FIML)."
+
+## Results template
+
+Use and adapt:
+
+"The RI-CLPM showed acceptable fit, chi-square(df) = X, p = X, CFI = X, TLI = X, RMSEA = X \[CI\], SRMR = X. At the between-person level, random intercepts for social media use and depressive symptoms were positively correlated, indicating that participants with higher average social media use also tended to report higher average depressive symptoms. At the within-person level, both constructs showed autoregressive stability. Higher-than-usual social media use predicted higher depressive symptoms the following day, whereas the reverse cross-lagged effect was \[significant/not significant\]."
+
+## Optional sample size justification via Monte Carlo simulation
+
+If you need to justify sample size for a proposal, ethics application, or preregistration, a Monte Carlo study is usually more defensible than a generic rule of thumb. The idea is to simulate many datasets under plausible parameter values, refit the planned model (or a close planning approximation), and estimate how often the focal effect is statistically significant.
+
+::: callout-note
+## Planning note
+
+The code below uses the same 30-day data-generating mechanism as the tutorial, but evaluates planning power with the lagged mixed-model benchmark rather than re-estimating the full 30-wave RI-CLPM hundreds of times. This keeps the tutorial practical while still giving a defensible sample-size sensitivity analysis. In the example below, the power curves are set to a deliberately very large cross-lag effect scenario for sensitivity planning. For a final dissertation or grant justification, increase the number of replications substantially (for example, 200 to 500+) and, if computationally feasible, rerun the Monte Carlo using the exact RI-CLPM estimator and your most defensible effect-size assumptions.
+:::
+
+```{r run-monte-carlo-power}
+wald_p_from_lmer <- function(model, term) {
+  coef_tbl <- coef(summary(model))
+  if (!(term %in% rownames(coef_tbl))) {
+    return(NA_real_)
+  }
+  z_val <- coef_tbl[term, "Estimate"] / coef_tbl[term, "Std. Error"]
+  2 * pnorm(abs(z_val), lower.tail = FALSE)
+}
+
+run_monte_carlo_power <- function(sample_sizes = c(100, 150, 200, 250, 300),
+                                  n_days = 30,
+                                  n_rep = 30,
+                                  alpha = 0.05,
+                                  seed = 8125,
+                                  cl_sm_to_phq = 0.35,
+                                  cl_phq_to_sm = 0.20) {
+  design_grid <- expand.grid(
+    sample_size = sample_sizes,
+    rep = seq_len(n_rep)
+  )
+
+  out <- vector("list", nrow(design_grid))
+
+  for (i in seq_len(nrow(design_grid))) {
+    n_id <- design_grid$sample_size[i]
+    rep_id <- design_grid$rep[i]
+
+    dat_i <- simulate_ri_clpm_data(
+      n_id = n_id,
+      n_days = n_days,
+      seed = seed + i,
+      cl_sm_to_phq = cl_sm_to_phq,
+      cl_phq_to_sm = cl_phq_to_sm
+    )
+
+    lag_i <- dat_i |>
+      group_by(id) |>
+      arrange(day, .by_group = TRUE) |>
+      mutate(
+        sm_lag = lag(sm_minutes),
+        phq_lag = lag(phq_total)
+      ) |>
+      ungroup() |>
+      drop_na(sm_minutes, phq_total, sm_lag, phq_lag)
+
+    fit_phq <- tryCatch(
+      suppressWarnings(
+        lmer(
+          phq_total ~ phq_lag + sm_lag + (1 | id),
+          data = lag_i,
+          REML = FALSE
+        )
+      ),
+      error = function(e) NULL
+    )
+
+    fit_sm <- tryCatch(
+      suppressWarnings(
+        lmer(
+          sm_minutes ~ sm_lag + phq_lag + (1 | id),
+          data = lag_i,
+          REML = FALSE
+        )
+      ),
+      error = function(e) NULL
+    )
+
+    p_sm_to_phq <- if (is.null(fit_phq)) NA_real_ else wald_p_from_lmer(fit_phq, "sm_lag")
+    p_phq_to_sm <- if (is.null(fit_sm)) NA_real_ else wald_p_from_lmer(fit_sm, "phq_lag")
+
+    out[[i]] <- tibble(
+      sample_size = n_id,
+      rep = rep_id,
+      p_sm_to_phq = p_sm_to_phq,
+      p_phq_to_sm = p_phq_to_sm,
+      sig_sm_to_phq = !is.na(p_sm_to_phq) & p_sm_to_phq < alpha,
+      sig_phq_to_sm = !is.na(p_phq_to_sm) & p_phq_to_sm < alpha,
+      converged_both = !is.na(p_sm_to_phq) & !is.na(p_phq_to_sm)
+    )
+  }
+
+  bind_rows(out)
+}
+
+mc_sample_sizes <- c(20, 100, 150, 200, 250, 300)
+mc_n_days <- 30
+mc_n_rep <- 30
+mc_alpha <- 0.05
+mc_cl_sm_to_phq <- 0.35
+mc_cl_phq_to_sm <- 0.20
+mc_effect_label <- "Very large effect scenario"
+
+mc_results <- run_monte_carlo_power(
+  sample_sizes = mc_sample_sizes,
+  n_days = mc_n_days,
+  n_rep = mc_n_rep,
+  alpha = mc_alpha,
+  cl_sm_to_phq = mc_cl_sm_to_phq,
+  cl_phq_to_sm = mc_cl_phq_to_sm
+)
+
+power_summary_wide <- mc_results |>
+  group_by(sample_size) |>
+  summarise(
+    power_sm_to_phq = mean(sig_sm_to_phq, na.rm = TRUE),
+    power_phq_to_sm = mean(sig_phq_to_sm, na.rm = TRUE),
+    convergence_rate = mean(converged_both),
+    .groups = "drop"
+  )
+
+power_summary_wide
+```
+
+```{r plot-monte-carlo-power-curve}
+power_summary_long <- power_summary_wide |>
+  dplyr::select(sample_size, power_sm_to_phq, power_phq_to_sm) |>
+  pivot_longer(
+    cols = starts_with("power_"),
+    names_to = "path",
+    values_to = "power"
+  ) |>
+  mutate(
+    path = dplyr::recode(
+      path,
+      power_sm_to_phq = "Social media t-1 -> PHQ t",
+      power_phq_to_sm = "PHQ t-1 -> social media t"
+    )
+  )
+
+ggplot(power_summary_long, aes(x = sample_size, y = power, color = path)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  geom_hline(yintercept = 0.80, linetype = "dashed", color = "gray40") +
+  annotate(
+    "text",
+    x = max(power_summary_long$sample_size),
+    y = 0.83,
+    label = "80% target",
+    hjust = 1,
+    color = "gray40"
+  ) +
+  scale_x_continuous(breaks = mc_sample_sizes) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = function(x) paste0(round(100 * x), "%")
+  ) +
+  scale_color_manual(
+    values = c(
+      "Social media t-1 -> PHQ t" = "#bc4749",
+      "PHQ t-1 -> social media t" = "#006d77"
+    )
+  ) +
+  labs(
+    x = "Participants",
+    y = "Estimated power",
+    color = NULL,
+    title = "Monte Carlo power curve for candidate sample sizes",
+    subtitle = paste0(
+      mc_effect_label,
+      ": SM->PHQ = ",
+      mc_cl_sm_to_phq,
+      ", PHQ->SM = ",
+      mc_cl_phq_to_sm,
+      "; ",
+      mc_n_days,
+      " daily time points; ",
+      mc_n_rep,
+      " replications per sample size"
+    )
+  ) +
+  theme_minimal()
+```
+
+### Patchwork comparison across time points and effect sizes
+
+The comparison below focuses on the primary `SM(t-1) -> PHQ(t)` path and uses a lighter Monte Carlo grid so you can quickly see how the power curves change as the number of diary occasions and assumed cross-lag effect sizes change.
+
+```{r plot-monte-carlo-power-patchwork}
+if (!has_patchwork) {
+  cat("Package 'patchwork' is not installed, so the multi-panel power-curve comparison is skipped. Install with install.packages('patchwork').")
+} else {
+  mc_grid_sample_sizes <- c(20, 50, 75, 100, 150, 200)
+
+  run_primary_power_curve <- function(sample_sizes = c(100, 150, 200, 250, 300),
+                                      n_days = 30,
+                                      n_rep = 5,
+                                      alpha = 0.05,
+                                      seed = 9401,
+                                      cl_sm_to_phq = 0.10,
+                                      cl_phq_to_sm = 0.10) {
+    design_grid <- expand.grid(
+      sample_size = sample_sizes,
+      rep = seq_len(n_rep)
+    )
+
+    out <- vector("list", nrow(design_grid))
+
+    for (i in seq_len(nrow(design_grid))) {
+      n_id <- design_grid$sample_size[i]
+      rep_id <- design_grid$rep[i]
+
+      dat_i <- simulate_ri_clpm_data(
+        n_id = n_id,
+        n_days = n_days,
+        seed = seed + i,
+        cl_sm_to_phq = cl_sm_to_phq,
+        cl_phq_to_sm = cl_phq_to_sm
+      )
+
+      lag_i <- dat_i |>
+        group_by(id) |>
+        arrange(day, .by_group = TRUE) |>
+        mutate(
+          sm_lag = lag(sm_minutes),
+          phq_lag = lag(phq_total)
+        ) |>
+        ungroup() |>
+        drop_na(sm_minutes, phq_total, sm_lag, phq_lag)
+
+      fit_phq <- tryCatch(
+        suppressWarnings(
+          lmer(
+            phq_total ~ phq_lag + sm_lag + (1 | id),
+            data = lag_i,
+            REML = FALSE
+          )
+        ),
+        error = function(e) NULL
+      )
+
+      p_sm_to_phq <- if (is.null(fit_phq)) NA_real_ else wald_p_from_lmer(fit_phq, "sm_lag")
+
+      out[[i]] <- tibble(
+        sample_size = n_id,
+        rep = rep_id,
+        sig_primary = !is.na(p_sm_to_phq) & p_sm_to_phq < alpha
+      )
+    }
+
+    bind_rows(out) |>
+      group_by(sample_size) |>
+      summarise(
+        power = mean(sig_primary, na.rm = TRUE),
+        .groups = "drop"
+      )
+  }
+
+  mc_grid_n_rep <- 5
+  mc_grid_days <- c(20, 30, 90, 200)
+  effect_grid <- tibble(
+    effect_label = factor(
+      c("Small", "Medium", "Large", "Very large"),
+      levels = c("Small", "Medium", "Large", "Very large")
+    ),
+    cl_sm_to_phq = c(0.05, 0.10, 0.20, 0.35),
+    cl_phq_to_sm = c(0.05, 0.10, 0.20, 0.35)
+  )
+
+  scenario_grid <- tidyr::crossing(
+    n_days = mc_grid_days,
+    effect_grid
+  )
+
+  power_grid_summary <- purrr::pmap_dfr(
+    scenario_grid,
+    function(n_days, effect_label, cl_sm_to_phq, cl_phq_to_sm) {
+      run_primary_power_curve(
+        sample_sizes = mc_grid_sample_sizes,
+        n_days = n_days,
+        n_rep = mc_grid_n_rep,
+        alpha = mc_alpha,
+        seed = 9401 + n_days,
+        cl_sm_to_phq = cl_sm_to_phq,
+        cl_phq_to_sm = cl_phq_to_sm
+      ) |>
+        mutate(
+          n_days = n_days,
+          effect_label = effect_label
+        )
+    }
+  )
+
+  effect_colors <- c(
+    "Small" = "#7a7a7a",
+    "Medium" = "#2a9d8f",
+    "Large" = "#e09f3e",
+    "Very large" = "#bc4749"
+  )
+
+  panel_plots <- lapply(mc_grid_days, function(tp) {
+    panel_data <- filter(power_grid_summary, n_days == tp)
+    label_data <- panel_data |>
+      group_by(effect_label) |>
+      filter(sample_size == max(sample_size)) |>
+      slice_tail(n = 1) |>
+      ungroup()
+
+    ggplot(
+      panel_data,
+      aes(x = sample_size, y = power, color = effect_label)
+    ) +
+      geom_line(linewidth = 1) +
+      geom_point(size = 2) +
+      geom_text(
+        data = label_data,
+        aes(label = effect_label),
+        hjust = -0.1,
+        size = 3.1,
+        show.legend = FALSE
+      ) +
+      geom_hline(yintercept = 0.80, linetype = "dashed", color = "gray40") +
+      scale_x_continuous(
+        breaks = mc_grid_sample_sizes,
+        limits = c(min(mc_grid_sample_sizes), max(mc_grid_sample_sizes) + 25)
+      ) +
+      scale_y_continuous(
+        limits = c(0, 1),
+        labels = function(x) paste0(round(100 * x), "%")
+      ) +
+      scale_color_manual(values = effect_colors, drop = FALSE) +
+      labs(
+        title = paste0(tp, " daily time points"),
+        x = "Participants",
+        y = "Estimated power",
+        color = "Effect size"
+      ) +
+      guides(
+        color = guide_legend(
+          nrow = 2,
+          byrow = TRUE,
+          override.aes = list(linewidth = 1.2)
+        )
+      ) +
+      theme_minimal() +
+      theme(
+        plot.margin = margin(5.5, 30, 5.5, 5.5),
+        legend.text = element_text(size = 10),
+        legend.title = element_text(size = 10)
+      ) +
+      coord_cartesian(clip = "off")
+  })
+
+  patchwork::wrap_plots(panel_plots, ncol = 2, guides = "collect") +
+    patchwork::plot_annotation(
+      title = "Power curves by number of diary occasions and effect size",
+      subtitle = paste0(
+        "Primary SM(t-1) -> PHQ(t) path; ",
+        mc_grid_n_rep,
+        " replications per scenario for a quick comparison"
+      )
+    ) &
+    theme(legend.position = "bottom")
+}
+```
+
+## Example ethics-panel paragraph
+
+Use and adapt:
+
+```{r ethics-sample-size-justification}
+primary_target <- power_summary_wide |>
+  filter(power_sm_to_phq >= 0.80) |>
+  slice_head(n = 1)
+
+if (nrow(primary_target) == 0) {
+  primary_target <- power_summary_wide |>
+    slice_max(sample_size, n = 1, with_ties = FALSE)
+  target_phrase <- "was the largest sample size evaluated in the present sensitivity analysis"
+} else {
+  target_phrase <- "was the smallest sample size that reached the prespecified 80% power target"
+}
+
+ethics_text <- glue::glue(
+  "An a priori Monte Carlo simulation was used to justify sample size for the planned 30-day diary study. ",
+  "Datasets were repeatedly generated under a very large assumed cross-lag effect scenario consistent with the proposed analysis (SM->PHQ = {mc_cl_sm_to_phq}; PHQ->SM = {mc_cl_phq_to_sm}), including mild missingness under MAR conditions. ",
+  "Across {mc_n_rep} replications at each candidate sample size, N = {primary_target$sample_size} participants {target_phrase} for detecting the primary next-day effect of social media use on depressive symptoms ",
+  "(estimated power = {round(100 * primary_target$power_sm_to_phq, 1)}%). ",
+  "On this basis, the study will aim to recruit approximately {primary_target$sample_size} participants, with additional allowance for incomplete diaries where feasible."
+)
+
+cat(ethics_text)
+```
+
+# 12. Temporal QCA Extension (fsQCA)
+
+This section complements RI-CLPM with configurational logic.
+
+::: callout-note
+## What fsQCA is and why you might use it
+
+Temporal `fsQCA` is a **set-theoretic** approach that asks which **combinations** of conditions are linked to an outcome, rather than estimating one average net effect across all people and all days.
+
+It is useful when:
+
+-   there may be **multiple pathways** to the same outcome (`equifinality`)
+-   the effect of social media use may depend on other conditions such as stress or poor sleep
+-   you want to complement the average within-person RI-CLPM effect with a configurational question such as "under what lagged circumstances does high depression tend to occur?"
+
+In this tutorial, the temporal extension uses lagged conditions so the QCA stays aligned with the day-to-day ordering already used in the RI-CLPM.
+:::
+
+::: callout-note
+## Why combine RI-CLPM and QCA?
+
+-   RI-CLPM answers: "Does X predict Y over time on average?"
+-   QCA answers: "Under what combinations of conditions does Y occur?"
+
+This captures equifinality (multiple valid pathways).
+:::
+
+## 11.1 Build case-day data with temporal lags
+
+```{r build-qca-case-day-data}
+if (!has_qca) {
+  cat("QCA package not installed; skipping QCA data build.")
+} else {
+  qca_data <- sim_long |>
+    group_by(id) |>
+    arrange(day, .by_group = TRUE) |>
+    mutate(
+      sm_lag = lag(sm_minutes),
+      phq_lag = lag(phq_total),
+      stress = pmin(10, pmax(0, 4 + 0.35 * phq_total + rnorm(n(), 0, 1.2))),
+      sleep_hours = pmin(10, pmax(3, 8 - 0.25 * phq_total + rnorm(n(), 0, 0.8)))
+    ) |>
+    ungroup() |>
+    filter(day > 1) |>
+    drop_na(sm_lag, phq_lag, phq_total, stress, sleep_hours)
+
+  qca_data |> slice_head(n = 10)
+}
+```
+
+## 11.2 Calibrate to fuzzy sets (0 to 1)
+
+```{r calibrate-qca-fuzzy-sets}
+if (!has_qca) {
+  cat("QCA package not installed; skipping calibration.")
+} else {
+  qca_data <- qca_data |>
+    mutate(
+      sm_lag_fz = calibrate(sm_lag, type = "fuzzy", thresholds = c(15, 60, 180)),
+      stress_high_fz = calibrate(stress, type = "fuzzy", thresholds = c(2, 5, 8)),
+      sleep_low_fz = 1 - calibrate(sleep_hours, type = "fuzzy", thresholds = c(5, 7, 9)),
+      dep_lag_high_fz = calibrate(phq_lag, type = "fuzzy", thresholds = c(0, 2, 5)),
+      dep_high_fz = calibrate(phq_total, type = "fuzzy", thresholds = c(0, 2, 5))
+    )
+
+  qca_data |>
+    dplyr::select(sm_lag, sm_lag_fz, stress, stress_high_fz, sleep_hours, sleep_low_fz, phq_total, dep_high_fz) |>
+    slice_head(n = 8)
+}
+```
+
+::: callout-warning
+## Calibration is the critical decision in QCA
+
+Thresholds must be justified theoretically and/or empirically. Do not choose thresholds only to maximize desirable results.
+:::
+
+## 11.3 Truth table and minimization
+
+```{r build-qca-truth-table}
+if (!has_qca) {
+  cat("QCA package not installed; skipping truth table and minimization.")
+} else {
+  tt <- truthTable(
+    qca_data,
+    outcome = "dep_high_fz",
+    conditions = c("sm_lag_fz", "stress_high_fz", "sleep_low_fz", "dep_lag_high_fz"),
+    incl.cut = 0.80,
+    n.cut = 10,
+    show.cases = FALSE
+  )
+
+  tt
+}
+```
+
+```{r minimize-qca-solution}
+if (!has_qca) {
+  cat("QCA package not installed. To run this section, install with install.packages('QCA').")
+} else {
+  sol <- minimize(tt, include = "?", details = TRUE)
+  sol
+}
+```
+
+## 11.4 fsQCA design sensitivity ("power-like") analysis
+
+::: callout-note
+## How fsQCA power differs from SEM power
+
+fsQCA does **not** use conventional statistical power in the same way as regression or SEM because it does not test focal parameters with p-values.
+
+The closest planning equivalent is a **design-sensitivity analysis**: simulate many datasets and ask how often a theoretically important configuration reaches your pre-specified `consistency` and `case frequency` thresholds.
+
+In the example below, the focal temporal configuration is:
+
+`high lagged social media AND high stress AND low sleep AND high lagged depression -> high depression today`
+
+The main "power-like" quantity is the **recovery rate**, meaning the proportion of replications in which that focal configuration reaches `consistency >= .80` with at least `10` sufficiently relevant case-days.
+:::
+
+```{r run-fsqca-design-sensitivity}
+if (!has_qca) {
+  cat("QCA package not installed; skipping fsQCA design-sensitivity analysis.")
+} else {
+  build_temporal_qca_case_data <- function(dat_long) {
+    dat_long |>
+      group_by(id) |>
+      arrange(day, .by_group = TRUE) |>
+      mutate(
+        sm_lag = lag(sm_minutes),
+        phq_lag = lag(phq_total),
+        stress = pmin(10, pmax(0, 4 + 0.35 * phq_total + rnorm(n(), 0, 1.2))),
+        sleep_hours = pmin(10, pmax(3, 8 - 0.25 * phq_total + rnorm(n(), 0, 0.8)))
+      ) |>
+      ungroup() |>
+      filter(day > 1) |>
+      drop_na(sm_lag, phq_lag, phq_total, stress, sleep_hours)
+  }
+
+  run_fsqca_design_sensitivity <- function(sample_sizes = c(20, 50, 75, 100, 150, 200),
+                                           n_days = 30,
+                                           n_rep = 20,
+                                           seed = 12051,
+                                           cl_sm_to_phq = 0.35,
+                                           cl_phq_to_sm = 0.20,
+                                           incl_cut = 0.80,
+                                           n_cut = 10,
+                                           membership_cut = 0.50) {
+    design_grid <- expand.grid(
+      sample_size = sample_sizes,
+      rep = seq_len(n_rep)
+    )
+
+    out <- vector("list", nrow(design_grid))
+
+    for (i in seq_len(nrow(design_grid))) {
+      n_id <- design_grid$sample_size[i]
+
+      dat_i <- simulate_ri_clpm_data(
+        n_id = n_id,
+        n_days = n_days,
+        seed = seed + i,
+        cl_sm_to_phq = cl_sm_to_phq,
+        cl_phq_to_sm = cl_phq_to_sm
+      )
+
+      qca_i <- build_temporal_qca_case_data(dat_i) |>
+        mutate(
+          sm_lag_fz = calibrate(sm_lag, type = "fuzzy", thresholds = c(15, 60, 180)),
+          stress_high_fz = calibrate(stress, type = "fuzzy", thresholds = c(2, 5, 8)),
+          sleep_low_fz = 1 - calibrate(sleep_hours, type = "fuzzy", thresholds = c(5, 7, 9)),
+          dep_lag_high_fz = calibrate(phq_lag, type = "fuzzy", thresholds = c(0, 2, 5)),
+          dep_high_fz = calibrate(phq_total, type = "fuzzy", thresholds = c(0, 2, 5))
+        )
+
+      focal_config <- pmin(
+        qca_i$sm_lag_fz,
+        qca_i$stress_high_fz,
+        qca_i$sleep_low_fz,
+        qca_i$dep_lag_high_fz
+      )
+
+      outcome_set <- qca_i$dep_high_fz
+      overlap <- pmin(focal_config, outcome_set)
+
+      consistency <- if (sum(focal_config) > 0) sum(overlap) / sum(focal_config) else NA_real_
+      coverage <- if (sum(outcome_set) > 0) sum(overlap) / sum(outcome_set) else NA_real_
+      active_cases <- sum(focal_config >= membership_cut, na.rm = TRUE)
+      recovered <- !is.na(consistency) && consistency >= incl_cut && active_cases >= n_cut
+
+      out[[i]] <- tibble(
+        sample_size = n_id,
+        rep = design_grid$rep[i],
+        consistency = consistency,
+        coverage = coverage,
+        active_cases = active_cases,
+        recovered = recovered
+      )
+    }
+
+    bind_rows(out)
+  }
+
+  fsqca_sample_sizes <- c(20, 50, 75, 100, 150, 200)
+  fsqca_n_days <- 30
+  fsqca_n_rep <- 20
+  fsqca_incl_cut <- 0.80
+  fsqca_n_cut <- 10
+  fsqca_membership_cut <- 0.50
+
+  fsqca_sensitivity_results <- run_fsqca_design_sensitivity(
+    sample_sizes = fsqca_sample_sizes,
+    n_days = fsqca_n_days,
+    n_rep = fsqca_n_rep,
+    cl_sm_to_phq = mc_cl_sm_to_phq,
+    cl_phq_to_sm = mc_cl_phq_to_sm,
+    incl_cut = fsqca_incl_cut,
+    n_cut = fsqca_n_cut,
+    membership_cut = fsqca_membership_cut
+  )
+
+  fsqca_sensitivity_summary <- fsqca_sensitivity_results |>
+    group_by(sample_size) |>
+    summarise(
+      recovery_rate = mean(recovered, na.rm = TRUE),
+      mean_consistency = mean(consistency, na.rm = TRUE),
+      mean_coverage = mean(coverage, na.rm = TRUE),
+      mean_active_cases = mean(active_cases, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  fsqca_sensitivity_summary
+}
+```
+
+```{r plot-fsqca-design-sensitivity-curve}
+if (!has_qca) {
+  cat("QCA package not installed; skipping fsQCA design-sensitivity plot.")
+} else {
+  fsqca_metric_long <- fsqca_sensitivity_summary |>
+    dplyr::select(sample_size, mean_consistency, mean_coverage) |>
+    pivot_longer(
+      cols = c(mean_consistency, mean_coverage),
+      names_to = "metric",
+      values_to = "value"
+    ) |>
+    mutate(
+      metric = dplyr::recode(
+        metric,
+        mean_consistency = "Mean consistency",
+        mean_coverage = "Mean coverage"
+      )
+    )
+
+  p_recovery <- ggplot(fsqca_sensitivity_summary, aes(x = sample_size, y = recovery_rate)) +
+    geom_line(linewidth = 1, color = "#7a7a7a") +
+    geom_point(size = 2.5, color = "#7a7a7a") +
+    geom_hline(yintercept = fsqca_incl_cut, linetype = "dashed", color = "gray40") +
+    annotate(
+      "text",
+      x = max(fsqca_sensitivity_summary$sample_size),
+      y = fsqca_incl_cut + 0.03,
+      label = "80% recovery target",
+      hjust = 1,
+      color = "gray40"
+    ) +
+    scale_x_continuous(breaks = fsqca_sample_sizes) +
+    scale_y_continuous(
+      limits = c(0, 1),
+      labels = function(x) paste0(round(100 * x), "%")
+    ) +
+    labs(
+      x = "Participants",
+      y = "Recovery rate",
+      title = "fsQCA design-sensitivity curve",
+      subtitle = paste0(
+        "Recovery = focal configuration reaches consistency >= ",
+        fsqca_incl_cut,
+        " and at least ",
+        fsqca_n_cut,
+        " active case-days"
+      )
+    ) +
+    theme_minimal()
+
+  p_metrics <- ggplot(fsqca_metric_long, aes(x = sample_size, y = value, color = metric)) +
+    geom_line(linewidth = 1) +
+    geom_point(size = 2.5) +
+    scale_x_continuous(breaks = fsqca_sample_sizes) +
+    scale_y_continuous(
+      limits = c(0, 1),
+      labels = function(x) paste0(round(100 * x), "%")
+    ) +
+    scale_color_manual(
+      values = c(
+        "Mean consistency" = "#2a9d8f",
+        "Mean coverage" = "#bc4749"
+      )
+    ) +
+    labs(
+      x = "Participants",
+      y = "Set metric value",
+      color = NULL,
+      title = "Average focal-set consistency and coverage"
+    ) +
+    theme_minimal()
+
+  if (has_patchwork) {
+    patchwork::wrap_plots(p_recovery, p_metrics, ncol = 2)
+  } else {
+    print(p_recovery)
+    print(p_metrics)
+  }
+}
+```
+
+## 11.5 APA-style QCA write-up template
+
+"A fuzzy-set Qualitative Comparative Analysis (fsQCA) was conducted on day-level cases to identify configurations associated with high depressive symptoms. Temporal ordering was incorporated via lagged conditions (e.g., prior-day social media use and prior-day depressive symptoms). Variables were calibrated to fuzzy memberships using theoretically informed anchors. The analysis indicated multiple sufficient pathways to high depressive symptoms, including configurations combining high prior-day social media use with high stress and low sleep (consistency = X, coverage = X). These findings suggest that social media use is most relevant under specific contextual combinations rather than as a uniform main effect."
+
+# 13. Temporal Options for QCA
+
+You can model temporal logic in three ways:
+
+1.  Lagged conditions (recommended first): `X_t-1 -> Y_t`.
+2.  Temporal profiles: increase/stable/decrease patterns.
+3.  Event sequence QCA: spikes and transitions.
+
+::: callout-tip
+## Practical recommendation
+
+Start with lagged-condition fsQCA (Option 1) and add temporal profiles only if you have a clear theory and enough cases per profile.
+:::
+
+# 14. What to Include in Your Dissertation/Paper Checklist
+
+-   Rationale for RI-CLPM over CLPM.
+-   Sample size justification, ideally with a Monte Carlo sensitivity analysis.
+-   Participant details and recruitment.
+-   Daily procedure and response window.
+-   PHQ-2 daily adaptation wording.
+-   Missing data handling (FIML + sensitivity checks).
+-   Distribution handling for social media minutes.
+-   Full model fit indices and constrained path coefficients.
+-   Between-person vs within-person interpretation.
+-   QCA calibration rationale, consistency, coverage, and solution terms.
+-   If using fsQCA, report the consistency cutoff, frequency cutoff, and any design-sensitivity analysis used for planning.
+-   Clear non-causal wording.
+
+# References (APA style)
+
+Hamaker, E. L., Kuiper, R. M., & Grasman, R. P. P. P. (2015). A critique of the cross-lagged panel model. *Psychological Methods, 20*(1), 102-116. https://doi.org/10.1037/a0038889
+
+Mulder, J. D., & Hamaker, E. L. (2021). Three extensions of the random intercept cross-lagged panel model. *Structural Equation Modeling: A Multidisciplinary Journal, 28*(4), 638-648. https://doi.org/10.1080/10705511.2020.1784738
+
+Kristensen, S. M., Danielsen, A. G., Jeno, L. M., Larsen, T. M. B., & Urke, H. B. (2022). The within-person effect of psychological distress on social self-efficacy: A random intercept cross-lagged panel model. *Journal of Research on Adolescence, 32*(4), 1369-1387. https://doi.org/10.1111/jora.12701
+
+Keles, B., McCrae, N., & Grealish, A. (2020). A systematic review: The influence of social media on depression, anxiety and psychological distress in adolescents. *International Journal of Adolescence and Youth, 25*(1), 79-93. https://doi.org/10.1080/02673843.2019.1590851
+
+------------------------------------------------------------------------

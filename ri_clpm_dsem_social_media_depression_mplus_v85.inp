@@ -1,0 +1,289 @@
+TITLE:
+  30-wave RI-CLPM for daily social media use and PHQ-2
+  Mplus 8.5 version matching the lavaan FIML specification as closely as possible;
+
+DATA:
+  FILE IS simulated_wide_ri_clpm_data.dat;
+
+VARIABLE:
+  NAMES ARE
+    id
+    sm_t1 sm_t2 sm_t3 sm_t4 sm_t5 sm_t6 sm_t7 sm_t8 sm_t9 sm_t10
+    sm_t11 sm_t12 sm_t13 sm_t14 sm_t15 sm_t16 sm_t17 sm_t18 sm_t19 sm_t20
+    sm_t21 sm_t22 sm_t23 sm_t24 sm_t25 sm_t26 sm_t27 sm_t28 sm_t29 sm_t30
+    phq_t1 phq_t2 phq_t3 phq_t4 phq_t5 phq_t6 phq_t7 phq_t8 phq_t9 phq_t10
+    phq_t11 phq_t12 phq_t13 phq_t14 phq_t15 phq_t16 phq_t17 phq_t18 phq_t19 phq_t20
+    phq_t21 phq_t22 phq_t23 phq_t24 phq_t25 phq_t26 phq_t27 phq_t28 phq_t29 phq_t30;
+
+  USEVARIABLES ARE sm_t1-phq_t30;
+  IDVARIABLE IS id;
+  MISSING ARE .;
+
+ANALYSIS:
+  ESTIMATOR = ML;
+  TYPE = GENERAL;
+  ITERATIONS = 20000;
+  CONVERGENCE = 0.00005;
+
+MODEL:
+
+  ! Random intercept factors
+  RI_SM BY
+    sm_t1@1 sm_t2@1 sm_t3@1 sm_t4@1 sm_t5@1
+    sm_t6@1 sm_t7@1 sm_t8@1 sm_t9@1 sm_t10@1
+    sm_t11@1 sm_t12@1 sm_t13@1 sm_t14@1 sm_t15@1
+    sm_t16@1 sm_t17@1 sm_t18@1 sm_t19@1 sm_t20@1
+    sm_t21@1 sm_t22@1 sm_t23@1 sm_t24@1 sm_t25@1
+    sm_t26@1 sm_t27@1 sm_t28@1 sm_t29@1 sm_t30@1;
+
+  RI_PHQ BY
+    phq_t1@1 phq_t2@1 phq_t3@1 phq_t4@1 phq_t5@1
+    phq_t6@1 phq_t7@1 phq_t8@1 phq_t9@1 phq_t10@1
+    phq_t11@1 phq_t12@1 phq_t13@1 phq_t14@1 phq_t15@1
+    phq_t16@1 phq_t17@1 phq_t18@1 phq_t19@1 phq_t20@1
+    phq_t21@1 phq_t22@1 phq_t23@1 phq_t24@1 phq_t25@1
+    phq_t26@1 phq_t27@1 phq_t28@1 phq_t29@1 phq_t30@1;
+
+  ! Within-person latent decomposition
+  wsm1 BY sm_t1@1;
+  wsm2 BY sm_t2@1;
+  wsm3 BY sm_t3@1;
+  wsm4 BY sm_t4@1;
+  wsm5 BY sm_t5@1;
+  wsm6 BY sm_t6@1;
+  wsm7 BY sm_t7@1;
+  wsm8 BY sm_t8@1;
+  wsm9 BY sm_t9@1;
+  wsm10 BY sm_t10@1;
+  wsm11 BY sm_t11@1;
+  wsm12 BY sm_t12@1;
+  wsm13 BY sm_t13@1;
+  wsm14 BY sm_t14@1;
+  wsm15 BY sm_t15@1;
+  wsm16 BY sm_t16@1;
+  wsm17 BY sm_t17@1;
+  wsm18 BY sm_t18@1;
+  wsm19 BY sm_t19@1;
+  wsm20 BY sm_t20@1;
+  wsm21 BY sm_t21@1;
+  wsm22 BY sm_t22@1;
+  wsm23 BY sm_t23@1;
+  wsm24 BY sm_t24@1;
+  wsm25 BY sm_t25@1;
+  wsm26 BY sm_t26@1;
+  wsm27 BY sm_t27@1;
+  wsm28 BY sm_t28@1;
+  wsm29 BY sm_t29@1;
+  wsm30 BY sm_t30@1;
+
+  wphq1 BY phq_t1@1;
+  wphq2 BY phq_t2@1;
+  wphq3 BY phq_t3@1;
+  wphq4 BY phq_t4@1;
+  wphq5 BY phq_t5@1;
+  wphq6 BY phq_t6@1;
+  wphq7 BY phq_t7@1;
+  wphq8 BY phq_t8@1;
+  wphq9 BY phq_t9@1;
+  wphq10 BY phq_t10@1;
+  wphq11 BY phq_t11@1;
+  wphq12 BY phq_t12@1;
+  wphq13 BY phq_t13@1;
+  wphq14 BY phq_t14@1;
+  wphq15 BY phq_t15@1;
+  wphq16 BY phq_t16@1;
+  wphq17 BY phq_t17@1;
+  wphq18 BY phq_t18@1;
+  wphq19 BY phq_t19@1;
+  wphq20 BY phq_t20@1;
+  wphq21 BY phq_t21@1;
+  wphq22 BY phq_t22@1;
+  wphq23 BY phq_t23@1;
+  wphq24 BY phq_t24@1;
+  wphq25 BY phq_t25@1;
+  wphq26 BY phq_t26@1;
+  wphq27 BY phq_t27@1;
+  wphq28 BY phq_t28@1;
+  wphq29 BY phq_t29@1;
+  wphq30 BY phq_t30@1;
+
+  ! Match lavaan mean structure:
+  ! observed intercepts are freely estimated, latent means fixed to zero
+  [RI_SM@0 RI_PHQ@0];
+  [wsm1-wsm30@0];
+  [wphq1-wphq30@0];
+  [sm_t1-sm_t30];
+  [phq_t1-phq_t30];
+
+  ! Fix observed residual variances to zero
+  sm_t1-sm_t30@0;
+  phq_t1-phq_t30@0;
+
+  ! Free random intercept variances and within-person innovation variances
+  RI_SM;
+  RI_PHQ;
+  wsm1;
+  wphq1;
+  wsm2-wsm30 (evsm);
+  wphq2-wphq30 (evphq);
+
+  ! Orthogonalize random intercepts and within-person factors
+  RI_SM WITH wsm1-wsm30@0 wphq1-wphq30@0;
+  RI_PHQ WITH wsm1-wsm30@0 wphq1-wphq30@0;
+
+  ! Between-person covariance
+  RI_SM WITH RI_PHQ;
+
+  ! Within-day covariance of within-person components
+  wsm1 WITH wphq1 (cw1);
+  wsm2 WITH wphq2 (rcov);
+  wsm3 WITH wphq3 (rcov);
+  wsm4 WITH wphq4 (rcov);
+  wsm5 WITH wphq5 (rcov);
+  wsm6 WITH wphq6 (rcov);
+  wsm7 WITH wphq7 (rcov);
+  wsm8 WITH wphq8 (rcov);
+  wsm9 WITH wphq9 (rcov);
+  wsm10 WITH wphq10 (rcov);
+  wsm11 WITH wphq11 (rcov);
+  wsm12 WITH wphq12 (rcov);
+  wsm13 WITH wphq13 (rcov);
+  wsm14 WITH wphq14 (rcov);
+  wsm15 WITH wphq15 (rcov);
+  wsm16 WITH wphq16 (rcov);
+  wsm17 WITH wphq17 (rcov);
+  wsm18 WITH wphq18 (rcov);
+  wsm19 WITH wphq19 (rcov);
+  wsm20 WITH wphq20 (rcov);
+  wsm21 WITH wphq21 (rcov);
+  wsm22 WITH wphq22 (rcov);
+  wsm23 WITH wphq23 (rcov);
+  wsm24 WITH wphq24 (rcov);
+  wsm25 WITH wphq25 (rcov);
+  wsm26 WITH wphq26 (rcov);
+  wsm27 WITH wphq27 (rcov);
+  wsm28 WITH wphq28 (rcov);
+  wsm29 WITH wphq29 (rcov);
+  wsm30 WITH wphq30 (rcov);
+
+  ! Equality-constrained autoregressive and cross-lagged paths
+  wsm2 ON wsm1 (a);
+  wsm2 ON wphq1 (c);
+  wsm3 ON wsm2 (a);
+  wsm3 ON wphq2 (c);
+  wsm4 ON wsm3 (a);
+  wsm4 ON wphq3 (c);
+  wsm5 ON wsm4 (a);
+  wsm5 ON wphq4 (c);
+  wsm6 ON wsm5 (a);
+  wsm6 ON wphq5 (c);
+  wsm7 ON wsm6 (a);
+  wsm7 ON wphq6 (c);
+  wsm8 ON wsm7 (a);
+  wsm8 ON wphq7 (c);
+  wsm9 ON wsm8 (a);
+  wsm9 ON wphq8 (c);
+  wsm10 ON wsm9 (a);
+  wsm10 ON wphq9 (c);
+  wsm11 ON wsm10 (a);
+  wsm11 ON wphq10 (c);
+  wsm12 ON wsm11 (a);
+  wsm12 ON wphq11 (c);
+  wsm13 ON wsm12 (a);
+  wsm13 ON wphq12 (c);
+  wsm14 ON wsm13 (a);
+  wsm14 ON wphq13 (c);
+  wsm15 ON wsm14 (a);
+  wsm15 ON wphq14 (c);
+  wsm16 ON wsm15 (a);
+  wsm16 ON wphq15 (c);
+  wsm17 ON wsm16 (a);
+  wsm17 ON wphq16 (c);
+  wsm18 ON wsm17 (a);
+  wsm18 ON wphq17 (c);
+  wsm19 ON wsm18 (a);
+  wsm19 ON wphq18 (c);
+  wsm20 ON wsm19 (a);
+  wsm20 ON wphq19 (c);
+  wsm21 ON wsm20 (a);
+  wsm21 ON wphq20 (c);
+  wsm22 ON wsm21 (a);
+  wsm22 ON wphq21 (c);
+  wsm23 ON wsm22 (a);
+  wsm23 ON wphq22 (c);
+  wsm24 ON wsm23 (a);
+  wsm24 ON wphq23 (c);
+  wsm25 ON wsm24 (a);
+  wsm25 ON wphq24 (c);
+  wsm26 ON wsm25 (a);
+  wsm26 ON wphq25 (c);
+  wsm27 ON wsm26 (a);
+  wsm27 ON wphq26 (c);
+  wsm28 ON wsm27 (a);
+  wsm28 ON wphq27 (c);
+  wsm29 ON wsm28 (a);
+  wsm29 ON wphq28 (c);
+  wsm30 ON wsm29 (a);
+  wsm30 ON wphq29 (c);
+
+  wphq2 ON wphq1 (b);
+  wphq2 ON wsm1 (d);
+  wphq3 ON wphq2 (b);
+  wphq3 ON wsm2 (d);
+  wphq4 ON wphq3 (b);
+  wphq4 ON wsm3 (d);
+  wphq5 ON wphq4 (b);
+  wphq5 ON wsm4 (d);
+  wphq6 ON wphq5 (b);
+  wphq6 ON wsm5 (d);
+  wphq7 ON wphq6 (b);
+  wphq7 ON wsm6 (d);
+  wphq8 ON wphq7 (b);
+  wphq8 ON wsm7 (d);
+  wphq9 ON wphq8 (b);
+  wphq9 ON wsm8 (d);
+  wphq10 ON wphq9 (b);
+  wphq10 ON wsm9 (d);
+  wphq11 ON wphq10 (b);
+  wphq11 ON wsm10 (d);
+  wphq12 ON wphq11 (b);
+  wphq12 ON wsm11 (d);
+  wphq13 ON wphq12 (b);
+  wphq13 ON wsm12 (d);
+  wphq14 ON wphq13 (b);
+  wphq14 ON wsm13 (d);
+  wphq15 ON wphq14 (b);
+  wphq15 ON wsm14 (d);
+  wphq16 ON wphq15 (b);
+  wphq16 ON wsm15 (d);
+  wphq17 ON wphq16 (b);
+  wphq17 ON wsm16 (d);
+  wphq18 ON wphq17 (b);
+  wphq18 ON wsm17 (d);
+  wphq19 ON wphq18 (b);
+  wphq19 ON wsm18 (d);
+  wphq20 ON wphq19 (b);
+  wphq20 ON wsm19 (d);
+  wphq21 ON wphq20 (b);
+  wphq21 ON wsm20 (d);
+  wphq22 ON wphq21 (b);
+  wphq22 ON wsm21 (d);
+  wphq23 ON wphq22 (b);
+  wphq23 ON wsm22 (d);
+  wphq24 ON wphq23 (b);
+  wphq24 ON wsm23 (d);
+  wphq25 ON wphq24 (b);
+  wphq25 ON wsm24 (d);
+  wphq26 ON wphq25 (b);
+  wphq26 ON wsm25 (d);
+  wphq27 ON wphq26 (b);
+  wphq27 ON wsm26 (d);
+  wphq28 ON wphq27 (b);
+  wphq28 ON wsm27 (d);
+  wphq29 ON wphq28 (b);
+  wphq29 ON wsm28 (d);
+  wphq30 ON wphq29 (b);
+  wphq30 ON wsm29 (d);
+
+OUTPUT:
+  SAMPSTAT STANDARDIZED CINTERVAL TECH1 TECH4 RESIDUAL MODINDICES(10);
