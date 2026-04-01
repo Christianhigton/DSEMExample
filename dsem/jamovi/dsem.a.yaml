@@ -1,0 +1,221 @@
+---
+name: dsem
+title: "JDSEM: Dynamic Structural Equation Modelling"
+menuGroup: dsem
+version: '1.1.0'
+jas: '1.2'
+arbitraryCode: true
+
+options:
+    - name: data
+      type: Data
+      requiresMissings: true
+
+    - name: id
+      title: Participant ID
+      type: Variable
+      suggested:
+          - id
+      permitted:
+          - id
+          - factor
+          - numeric
+
+    - name: time
+      title: Time Variable
+      type: Variable
+      suggested:
+          - continuous
+      permitted:
+          - numeric
+
+    - name: vars
+      title: Dynamic Variables
+      type: Variables
+      suggested:
+          - continuous
+      permitted:
+          - numeric
+
+    - name: covariates
+      title: Time-Invariant Covariates
+      type: Variables
+      default: []
+      suggested:
+          - continuous
+      permitted:
+          - numeric
+
+    - name: tvPredictors
+      title: Time-Varying Predictors
+      type: Variables
+      default: []
+      suggested:
+          - continuous
+      permitted:
+          - numeric
+
+    - name: modelType
+      title: Model Type
+      type: List
+      options:
+        - title: Random intercept cross-lagged model
+          name: riClpm
+        - title: Cross-lagged panel model
+          name: clpm
+        - title: AR(1) model
+          name: ar1
+        - title: AR(p) model
+          name: arp
+        - title: Multilevel VAR template
+          name: mlvar
+      default: riClpm
+
+    - name: nLags
+      title: Number of Lags
+      type: Integer
+      min: 1
+      max: 10
+      default: 1
+
+    - name: donotrun
+      title: Do not run
+      type: Bool
+      default: false
+
+    - name: useCache
+      title: Reuse Cached Results
+      type: Bool
+      default: true
+
+    - name: clearCache
+      title: Clear Cache
+      type: Action
+      default: false
+
+    - name: estimator
+      title: Estimation Engine
+      type: List
+      options:
+        - title: Auto (prefer blavaan, otherwise lavaan)
+          name: auto
+        - title: Bayesian (blavaan)
+          name: bayesian
+        - title: Maximum likelihood (lavaan)
+          name: ml
+      default: auto
+
+    - name: missingMethod
+      title: Missing Data Handling
+      type: List
+      options:
+        - title: Full information maximum likelihood
+          name: fiml
+        - title: Listwise deletion
+          name: listwise
+        - title: Bayesian
+          name: bayesian
+      default: fiml
+
+    - name: allowUnequalIntervals
+      title: Allow Unequal Time Intervals
+      type: Bool
+      default: false
+
+    - name: maxInterval
+      title: Maximum Time Gap
+      type: Number
+      min: 0
+      default: 999999
+
+    - name: includeTrend
+      title: Include Linear Time Trend
+      type: Bool
+      default: false
+
+    - name: personMeanCenter
+      title: Decompose Within/Between Effects
+      type: Bool
+      default: true
+
+    - name: contemporaneousEffects
+      title: Include Same-Time Residual Covariances
+      type: Bool
+      default: true
+
+    - name: tintervalAdjust
+      title: Apply Time-Gap Weighting
+      type: Bool
+      default: false
+
+    - name: standardize
+      title: Standardize Numeric Predictors
+      type: Bool
+      default: false
+
+    - name: iterations
+      title: MCMC Iterations
+      type: Integer
+      min: 500
+      max: 50000
+      default: 4000
+
+    - name: burnin
+      title: MCMC Burn-In
+      type: Integer
+      min: 100
+      max: 25000
+      default: 1000
+
+    - name: showSeriesPlot
+      title: Time Series Plot
+      type: Bool
+      default: true
+
+    - name: showPosterior
+      title: Posterior Density Plot
+      type: Bool
+      default: false
+
+    - name: showMermaid
+      title: Mermaid Diagram
+      type: Bool
+      default: true
+
+    - name: diagramStyle
+      title: Diagram Style
+      type: List
+      options:
+        - title: Auto
+          name: auto
+        - title: Simplified template
+          name: simplified
+        - title: Expanded time-indexed
+          name: expanded
+      default: auto
+
+    - name: reportingTemplate
+      title: Reporting Template
+      type: List
+      options:
+        - title: None
+          name: none
+        - title: Sample reporting paragraph
+          name: sample
+        - title: APA-style example
+          name: apa
+        - title: Teaching notes
+          name: teaching
+      default: sample
+
+    - name: thresholdStates
+      title: Threshold High/Low States
+      type: Bool
+      default: false
+
+    - name: thresholdCut
+      title: High-State z Cutoff
+      type: Number
+      default: 1.0
+
+...

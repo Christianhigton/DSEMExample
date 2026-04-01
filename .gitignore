@@ -1,2 +1,17 @@
 /.quarto/
 **/*.quarto_ipynb
+
+# Local jamovi/module build artifacts
+dsem-testlib/
+dsem-testlib-smoke/
+module_stage/
+tools/
+jamovi_module_backups/
+jamovi_icon_backups/
+jdsem_ribbon_icon.svg
+logo.png
+dsem_*.jmo
+
+# Local render caches and intermediate folders
+*_cache/
+*_files/

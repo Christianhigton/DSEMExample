@@ -1,0 +1,268 @@
+---
+name: dsem
+title: "JDSEM: Dynamic Structural Equation Modelling"
+jrs: '1.1'
+
+items:
+    - name: branding
+      title: Module Overview
+      type: Html
+      description: a branded summary of the JDSEM module and its teaching focus
+
+    - name: modelSummary
+      title: Model Summary
+      type: Preformatted
+      description: a text summary of the fitted dynamic structural equation model
+
+    - name: optionGuide
+      title: Option Guide
+      type: Html
+      description: expandable help describing the analysis options and how they map to the current run
+
+    - name: outputGuide
+      title: Output Guide
+      type: Html
+      description: expandable help describing how to interpret the output panels and fit statistics
+
+    - name: reportingExample
+      title: Reporting Example
+      type: Preformatted
+      description: a sample reporting paragraph based on the selected reporting template
+
+    - name: fitMeasures
+      title: Fit Measures
+      type: Table
+      description: a table containing fit indices and run information
+      rows: 1
+      columns:
+        - name: backend
+          title: Engine
+          type: text
+        - name: modelType
+          title: Model
+          type: text
+        - name: nIds
+          title: IDs
+          type: integer
+        - name: nRows
+          title: Rows
+          type: integer
+        - name: nTime
+          title: Time Points
+          type: integer
+        - name: centering
+          title: Within/Between
+          type: text
+        - name: cache
+          title: Cache
+          type: text
+        - name: converged
+          title: Converged
+          type: text
+        - name: chi
+          title: Chi-square
+          type: number
+        - name: df
+          title: df
+          type: integer
+        - name: p
+          title: p
+          type: number
+          format: zto,pvalue
+        - name: cfi
+          title: CFI
+          type: number
+        - name: tli
+          title: TLI
+          type: number
+        - name: rmsea
+          title: RMSEA
+          type: number
+        - name: srmr
+          title: SRMR
+          type: number
+        - name: aic
+          title: AIC
+          type: number
+        - name: bic
+          title: BIC
+          type: number
+
+    - name: effects
+      title: Dynamic Effects
+      type: Group
+      items:
+        - name: autoregressive
+          title: Autoregressive Effects
+          type: Table
+          description: a table containing autoregressive lagged effects
+          columns:
+            - name: outcome
+              title: Outcome
+              type: text
+            - name: lag
+              title: Lag
+              type: integer
+            - name: est
+              title: Estimate
+              type: number
+            - name: se
+              title: SE
+              type: number
+            - name: lower
+              title: Lower
+              type: number
+            - name: upper
+              title: Upper
+              type: number
+            - name: p
+              title: p
+              type: number
+              format: zto,pvalue
+            - name: std
+              title: Std. beta
+              type: number
+
+        - name: crossLagged
+          title: Cross-Lagged Effects
+          type: Table
+          description: a table containing cross-lagged effects between dynamic variables
+          columns:
+            - name: predictor
+              title: Predictor
+              type: text
+            - name: outcome
+              title: Outcome
+              type: text
+            - name: lag
+              title: Lag
+              type: integer
+            - name: est
+              title: Estimate
+              type: number
+            - name: se
+              title: SE
+              type: number
+            - name: lower
+              title: Lower
+              type: number
+            - name: upper
+              title: Upper
+              type: number
+            - name: p
+              title: p
+              type: number
+              format: zto,pvalue
+            - name: std
+              title: Std. beta
+              type: number
+
+        - name: exogenous
+          title: Covariate and Trend Effects
+          type: Table
+          description: a table containing covariate, time-varying predictor, and trend effects
+          columns:
+            - name: predictorType
+              title: Type
+              type: text
+            - name: predictor
+              title: Predictor
+              type: text
+            - name: outcome
+              title: Outcome
+              type: text
+            - name: est
+              title: Estimate
+              type: number
+            - name: se
+              title: SE
+              type: number
+            - name: lower
+              title: Lower
+              type: number
+            - name: upper
+              title: Upper
+              type: number
+            - name: p
+              title: p
+              type: number
+              format: zto,pvalue
+            - name: std
+              title: Std. beta
+              type: number
+
+        - name: randomIntercepts
+          title: Random Intercept Variances
+          type: Table
+          description: a table containing random intercept style between-person variances
+          columns:
+            - name: variable
+              title: Variable
+              type: text
+            - name: mean
+              title: Mean
+              type: number
+            - name: variance
+              title: Variance
+              type: number
+            - name: sd
+              title: SD
+              type: number
+
+        - name: thresholdSummary
+          title: Threshold State Summary
+          type: Table
+          description: a table containing high-state proportions for the optional thresholding extension
+          visible: (thresholdStates)
+          columns:
+            - name: variable
+              title: Variable
+              type: text
+            - name: highStateProp
+              title: High state proportion
+              type: number
+            - name: highToHighProp
+              title: High to high transition
+              type: number
+
+    - name: timeSeriesPlot
+      title: Mean Time Series
+      type: Image
+      width: 700
+      height: 420
+      renderFun: .plotTimeSeries
+      visible: (showSeriesPlot)
+      description: a line plot showing observed mean trajectories over time
+
+    - name: posteriorPlot
+      title: Posterior Density Plot
+      type: Image
+      width: 700
+      height: 420
+      renderFun: .plotPosterior
+      visible: (showPosterior)
+      description: a density plot for a subset of posterior draws when Bayesian estimation is used
+
+    - name: mermaidDiagram
+      title: Mermaid Diagram
+      type: Html
+      visible: (showMermaid)
+      description: an HTML Mermaid rendering of the lagged dynamic model
+
+    - name: mermaidCode
+      title: Mermaid Code
+      type: Preformatted
+      visible: (showMermaid)
+      description: the raw Mermaid code used to render the temporal model
+
+    - name: modelSyntax
+      title: Model Syntax
+      type: Preformatted
+      description: the generated lavaan or blavaan syntax used for estimation
+
+    - name: notes
+      title: Notes
+      type: Preformatted
+      description: warnings, fallbacks, and implementation notes
+
+...

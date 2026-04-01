@@ -1,0 +1,19 @@
+Package: dsem
+Type: Package
+Title: JDSEM Dynamic Structural Equation Modelling for jamovi
+Version: 0.2.0
+Author: Christian Higton
+Maintainer: Christian Higton <FHigton@ucb.ac.uk>
+Description: jamovi module for dynamic structural equation modelling of
+    intensive longitudinal data. The module creates lagged predictors for
+    any number of observed time points, fits teaching-oriented DSEM templates
+    with optional Bayesian estimation via blavaan and a lavaan fallback,
+    reports autoregressive and cross-lagged effects, explains outputs in
+    expandable help sections, and renders Mermaid diagrams of the estimated
+    temporal structure.
+License: GPL-3
+Encoding: UTF-8
+LazyData: true
+Imports: jmvcore (>= 0.8.5), R6, dplyr, ggplot2, lavaan
+Suggests: blavaan
+NeedsCompilation: no
